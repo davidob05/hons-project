@@ -81,7 +81,7 @@ def main() -> None:
     config = tomllib.loads(args.config.read_text())
     shared = {'model': 'castorini/monot5-base-msmarco', 'shortlist': 10, 'query': 'label_narrative_questions', 'days': 'judged',
               'loose_quantile': 0.6, 'loose_window': 60, 'loose_warmup': 30,
-              'window_words': 200, 'window_stride': 100, 'batch_size': 32, 'aggregate': 'max', 'device': None,
+              'window_words': 200, 'window_stride': 100, 'batch_size': 32, 'aggregate': 'max', 'device': None, 'save_chunks': 25,
               'topics': 'data/dev-topics-all-docs.jsonl', 'db': 'docs.db', 'cache_dir': 'cache/rerank_offline', 'out_dir': 'runs',
               'judgments': ['data/dev-topics-all-docs.jsonl', 'data/silver-judgments.jsonl'], **config.get('run', {})}
     topics = {}
@@ -155,7 +155,7 @@ def main() -> None:
                 predicted = model.predict([pairs[key] for key in part], batch_size=settings['batch_size'], show_progress_bar=False)
                 for key, score in zip(part, predicted):
                     cached[key] = float(score)
-                if (start // chunk) % 25 == 24 or start + chunk >= len(missing):
+                if (start // chunk) % settings['save_chunks'] == settings['save_chunks'] - 1 or start + chunk >= len(missing):
                     save_cache(cache_path, cached)
                 print(f'scored {min(start + chunk, len(missing))}/{len(missing)}', flush=True)
         scores = {f'{tid}|{day}|{doc_id}|{qid}': aggregate([cached[key] for key in keys], settings['aggregate'])
