@@ -138,6 +138,8 @@ class SystemOne:
 
     @staticmethod
     def true_logprob(answer) -> float:
+        if isinstance(answer, dict) and isinstance(answer.get('noul'), (int, float)):
+            return math.log(max(float(answer['noul']), 1e-12))
         if isinstance(answer, dict) and 'probabilities' in answer:
             answer = answer['probabilities']
         if isinstance(answer, dict) and 'true' in answer:
