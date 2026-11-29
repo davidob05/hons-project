@@ -79,7 +79,7 @@ class QuestionAnswering:
 
 
 class SystemOne:
-    def __init__(self, name: str, base_url: str | None = None, workers: int | None = None, timeout: float = 120.0, retries: int = 6):
+    def __init__(self, name: str, base_url: str | None = None, workers: int | None = None, timeout: float = 120.0, max_wait: float | None = None):
         import requests
 
         self.requests = requests
@@ -94,28 +94,47 @@ class SystemOne:
         self.headers = {'Authorization': f'Bearer {key}'}
         self.workers = workers or int(os.environ.get('IDA_LLM_WORKERS', '8'))
         self.timeout = timeout
-        self.retries = retries
+        self.max_wait = max_wait if max_wait is not None else float(os.environ.get('IDA_LLM_MAX_WAIT', '900'))
         self.instructions = os.environ.get('IDA_LLM_INSTRUCTIONS', 'Does this passage contain information that answers the question: {query}')
+        self.warm = False
 
-    def ask(self, passage: str, queries: list[str]) -> list[float]:
+    def post(self, body: dict, pause: float | None = None) -> dict:
         import time
 
-        body = {'model': self.name, 'state': passage,
-                'questions': {f'q{i}': {'type': 'noul', 'instructions': self.instructions.format(query=query)} for i, query in enumerate(queries)}}
-        for attempt in range(self.retries):
+        started = time.monotonic()
+        attempt = 0
+        while True:
             try:
                 response = self.requests.post(self.url, headers=self.headers, json=body, timeout=self.timeout)
-                if response.status_code in (429, 500, 502, 503, 504):
-                    raise RuntimeError(f'HTTP {response.status_code}: {response.text[:200]}')
-                response.raise_for_status()
-                answers = response.json()['answers']
-                return [self.true_logprob(answers[f'q{i}']) for i in range(len(queries))]
-            except (self.requests.RequestException, RuntimeError) as error:
-                if attempt == self.retries - 1:
-                    raise
-                print(f'{self.name}: {error}; retrying', flush=True)
-                time.sleep(2 ** attempt)
-        raise RuntimeError('unreachable')
+                if response.status_code not in (429, 500, 502, 503, 504):
+                    if response.status_code >= 400:
+                        raise RuntimeError(f'{self.name}: HTTP {response.status_code}: {response.text[:500]}')
+                    return response.json()
+                problem = f'HTTP {response.status_code}: {response.text[:200].strip()}'
+            except self.requests.RequestException as error:
+                problem = str(error)
+            waited = time.monotonic() - started
+            if waited >= self.max_wait:
+                raise RuntimeError(f'{self.name}: gave up after {waited:.0f}s: {problem}')
+            delay = pause if pause is not None else min(60.0, 5.0 * 2 ** attempt)
+            print(f'{self.name}: {problem}; retrying in {delay:.0f}s ({waited:.0f}s so far)', flush=True)
+            time.sleep(delay)
+            attempt += 1
+
+    def warm_up(self) -> None:
+        if self.warm:
+            return
+        print(f'{self.name}: checking the model is up (it can take a few minutes to start)', flush=True)
+        self.post({'model': self.name, 'state': 'The sky is blue.',
+                   'questions': {'q0': {'type': 'noul', 'instructions': 'Is the sky blue?'}}}, pause=30.0)
+        print(f'{self.name}: ready', flush=True)
+        self.warm = True
+
+    def ask(self, passage: str, queries: list[str]) -> list[float]:
+        body = {'model': self.name, 'state': passage,
+                'questions': {f'q{i}': {'type': 'noul', 'instructions': self.instructions.format(query=query)} for i, query in enumerate(queries)}}
+        answers = self.post(body)['answers']
+        return [self.true_logprob(answers[f'q{i}']) for i in range(len(queries))]
 
     @staticmethod
     def true_logprob(answer) -> float:
@@ -128,6 +147,7 @@ class SystemOne:
     def predict(self, pairs: list[tuple[str, str]], batch_size: int = 32, show_progress_bar: bool = False) -> list[float]:
         from concurrent.futures import ThreadPoolExecutor
 
+        self.warm_up()
         groups: dict[str, list[int]] = {}
         for index, (_, passage) in enumerate(pairs):
             groups.setdefault(passage, []).append(index)
