@@ -177,7 +177,7 @@ def execute(args: argparse.Namespace, models: dict) -> None:
         if args.model not in models:
             models[args.model] = load_scorer(args.model, args.device)
         model = models[args.model]
-        missing.sort(key=lambda pk: len(pairs[pk][1]))
+        missing.sort(key=lambda pk: (len(pairs[pk][1]), pairs[pk][1]))
         chunk = args.batch_size * 40
         for start in range(0, len(missing), chunk):
             part = missing[start:start + chunk]

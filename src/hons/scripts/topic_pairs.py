@@ -148,7 +148,7 @@ def main() -> None:
             if settings['model'] not in models:
                 models[settings['model']] = load_scorer(settings['model'], settings['device'])
             model = models[settings['model']]
-            missing.sort(key=lambda key: len(pairs[key][1]))
+            missing.sort(key=lambda key: (len(pairs[key][1]), pairs[key][1]))
             chunk = settings['batch_size'] * 40
             for start in range(0, len(missing), chunk):
                 part = missing[start:start + chunk]

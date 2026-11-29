@@ -1,0 +1,28 @@
+[run]
+base = "bm25_doc_both"
+batch_size = 32
+depth = 20
+passage = "windows"
+window_words = 200
+window_stride = 100
+aggregate = "max"
+
+[[cell]]
+tag = "gx_j9_q_w2"
+model = "openjev-9b"
+template = "{question}"
+
+[[cell]]
+tag = "gx_j9_lq_w2"
+model = "openjev-9b"
+template = "{label}: {question}"
+
+[[cell]]
+tag = "gx_j27_q_w2"
+model = "openjev-27b"
+template = "{question}"
+
+[[cell]]
+tag = "gx_j27_lq_w2"
+model = "openjev-27b"
+template = "{label}: {question}"

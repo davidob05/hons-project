@@ -1,0 +1,29 @@
+[run]
+shortlist = 5
+query = "label_narrative_questions"
+days = "gate"
+loose_quantile = 0.6
+topics_only = ["cd2026_001", "cd2026_002"]
+window_words = 200
+window_stride = 100
+batch_size = 32
+
+[[cell]]
+tag = "gx_tgj9_q"
+model = "openjev-9b"
+template = "{question}"
+
+[[cell]]
+tag = "gx_tgj9_lq"
+model = "openjev-9b"
+template = "{label}: {question}"
+
+[[cell]]
+tag = "gx_tgj27_q"
+model = "openjev-27b"
+template = "{question}"
+
+[[cell]]
+tag = "gx_tgj27_lq"
+model = "openjev-27b"
+template = "{label}: {question}"

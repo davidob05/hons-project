@@ -78,7 +78,71 @@ class QuestionAnswering:
         return scores
 
 
+class SystemOne:
+    def __init__(self, name: str, base_url: str | None = None, workers: int | None = None, timeout: float = 120.0, retries: int = 6):
+        import requests
+
+        self.requests = requests
+        self.name = name
+        self.url = (base_url or os.environ.get('IDA_LLM_BASE_URL', 'http://api.llm.apps.os.dcs.gla.ac.uk/v1')).rstrip('/') + '/systemone'
+        key = os.environ.get('IDA_LLM_API_KEY')
+        if not key:
+            key_file = Path(os.environ.get('IDA_LLM_KEY_FILE', Path.home() / '.ida_llm_key'))
+            if not key_file.exists():
+                raise RuntimeError(f'set IDA_LLM_API_KEY or put the key in {key_file}')
+            key = key_file.read_text().strip()
+        self.headers = {'Authorization': f'Bearer {key}'}
+        self.workers = workers or int(os.environ.get('IDA_LLM_WORKERS', '8'))
+        self.timeout = timeout
+        self.retries = retries
+        self.instructions = os.environ.get('IDA_LLM_INSTRUCTIONS', 'Does this passage contain information that answers the question: {query}')
+
+    def ask(self, passage: str, queries: list[str]) -> list[float]:
+        import time
+
+        body = {'model': self.name, 'state': passage,
+                'questions': {f'q{i}': {'type': 'noul', 'instructions': self.instructions.format(query=query)} for i, query in enumerate(queries)}}
+        for attempt in range(self.retries):
+            try:
+                response = self.requests.post(self.url, headers=self.headers, json=body, timeout=self.timeout)
+                if response.status_code in (429, 500, 502, 503, 504):
+                    raise RuntimeError(f'HTTP {response.status_code}: {response.text[:200]}')
+                response.raise_for_status()
+                answers = response.json()['answers']
+                return [self.true_logprob(answers[f'q{i}']) for i in range(len(queries))]
+            except (self.requests.RequestException, RuntimeError) as error:
+                if attempt == self.retries - 1:
+                    raise
+                print(f'{self.name}: {error}; retrying', flush=True)
+                time.sleep(2 ** attempt)
+        raise RuntimeError('unreachable')
+
+    @staticmethod
+    def true_logprob(answer) -> float:
+        if isinstance(answer, dict) and 'probabilities' in answer:
+            answer = answer['probabilities']
+        if isinstance(answer, dict) and 'true' in answer:
+            return math.log(max(float(answer['true']), 1e-12))
+        raise ValueError(f'unexpected systemone answer: {answer!r}')
+
+    def predict(self, pairs: list[tuple[str, str]], batch_size: int = 32, show_progress_bar: bool = False) -> list[float]:
+        from concurrent.futures import ThreadPoolExecutor
+
+        groups: dict[str, list[int]] = {}
+        for index, (_, passage) in enumerate(pairs):
+            groups.setdefault(passage, []).append(index)
+        scores = [0.0] * len(pairs)
+        passages = list(groups)
+        with ThreadPoolExecutor(self.workers) as pool:
+            for passage, values in zip(passages, pool.map(lambda p: self.ask(p, [pairs[i][0] for i in groups[p]]), passages)):
+                for index, value in zip(groups[passage], values):
+                    scores[index] = value
+        return scores
+
+
 def load_scorer(name: str, device: str | None):
+    if name.lower().startswith('openjev'):
+        return SystemOne(name)
     if 'monot5' in name.lower():
         return MonoT5(name, device)
     if 'squad' in name.lower() and 't5' not in name.lower():
