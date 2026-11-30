@@ -1,0 +1,20 @@
+[run]
+shortlist = 5
+query = "label_narrative_questions"
+days = "gate"
+loose_quantile = 0.6
+topics_only = ["cd2026_001", "cd2026_002"]
+window_words = 200
+window_stride = 100
+batch_size = 64
+save_chunks = 2
+
+[[cell]]
+tag = "gx_tgl9_lq"
+model = "autotrust/JEV-9B"
+template = "{label}: {question}"
+
+[[cell]]
+tag = "gx_tgl9_q"
+model = "autotrust/JEV-9B"
+template = "{question}"

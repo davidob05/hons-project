@@ -162,9 +162,66 @@ class SystemOne:
         return scores
 
 
+class JevLocal:
+    def __init__(self, name: str, device: str | None):
+        import json
+
+        import torch
+        from huggingface_hub import hf_hub_download
+        from peft import PeftModel
+        from safetensors.torch import load_file
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
+        self.torch = torch
+        self.device = device or 'cuda'
+        self.tokenizer = AutoTokenizer.from_pretrained(name)
+        self.tokenizer.padding_side = 'right'
+        base = AutoModelForCausalLM.from_pretrained(name, dtype=torch.bfloat16, device_map=self.device)
+        self.model = PeftModel.from_pretrained(base, name, subfolder='adapter').merge_and_unload().eval()
+        head = load_file(hf_hub_download(name, 'head.safetensors'))
+        config = json.load(open(hf_hub_download(name, 'judge_config.json')))
+        self.temperature = json.load(open(hf_hub_download(name, 'calibration.json')))['per_kind']['noul']
+        start, end = config['slots']['ranges']['noul']
+        self.weight = head['proj.weight'][start:end].float().to(self.device)
+        self.bias = head['proj.bias'][start:end].float().to(self.device)
+        self.instructions = os.environ.get('IDA_LLM_INSTRUCTIONS', 'Does this passage contain information that answers the question: {query}')
+        self.max_tokens = int(os.environ.get('JEV_MAX_TOKENS', '1024'))
+
+    def prompt(self, query: str, passage: str) -> list[int]:
+        def build(state: str) -> str:
+            return f'[kind] noul\n[state] {state}\n[question] {self.instructions.format(query=query)}\n[options]\nfalse\ntrue\n[decision]:'
+
+        ids = self.tokenizer(build(passage), add_special_tokens=False)['input_ids']
+        if len(ids) <= self.max_tokens:
+            return ids
+        state = self.tokenizer(passage, add_special_tokens=False)['input_ids']
+        budget = max(1, len(state) - (len(ids) - self.max_tokens))
+        head = int(budget * 0.6)
+        kept = self.tokenizer.decode(state[:head]) + self.tokenizer.decode(state[len(state) - (budget - head):])
+        return self.tokenizer(build(kept), add_special_tokens=False)['input_ids']
+
+    def predict(self, pairs: list[tuple[str, str]], batch_size: int = 32, show_progress_bar: bool = False) -> list[float]:
+        torch = self.torch
+        scores: list[float] = []
+        with torch.no_grad():
+            for start in range(0, len(pairs), batch_size):
+                encoded = [self.prompt(query, passage) for query, passage in pairs[start:start + batch_size]]
+                width = max(len(ids) for ids in encoded)
+                pad = self.tokenizer.pad_token_id
+                input_ids = torch.tensor([ids + [pad] * (width - len(ids)) for ids in encoded], device=self.device)
+                mask = torch.tensor([[1] * len(ids) + [0] * (width - len(ids)) for ids in encoded], device=self.device)
+                hidden = self.model.model(input_ids=input_ids, attention_mask=mask).last_hidden_state
+                last = hidden[torch.arange(len(encoded), device=self.device), mask.sum(1) - 1].float()
+                logits = (last @ self.weight.T + self.bias) / self.temperature
+                scores.extend(torch.log_softmax(logits, dim=1)[:, 1].tolist())
+        return scores
+
+
 def load_scorer(name: str, device: str | None):
     if name.lower().startswith('openjev'):
         return SystemOne(name)
+    if name.lower().startswith('autotrust/jev'):
+        return JevLocal(name, device)
     if 'monot5' in name.lower():
         return MonoT5(name, device)
     if 'squad' in name.lower() and 't5' not in name.lower():
