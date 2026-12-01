@@ -5,6 +5,7 @@ import json
 import math
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 from hons.scripts.rerank_run import aggregate, assessed_days, load_cache, pair_key, save_cache, window_texts
@@ -97,15 +98,24 @@ def main() -> None:
     all_days = [row[0] for row in db.execute('select distinct day from documents order by day')]
     series: dict[str, dict[str, list[float]]] = {tid: {} for tid in topics}
     top_ids: dict[tuple[str, str], list[str]] = {}
-    if shared['days'] == 'gate':
-        for day in all_days:
+    if shared['days'] not in ('judged', 'gate', 'all'):
+        sys.exit(f'days must be judged, gate or all, got {shared["days"]!r}')
+    if shared['days'] in ('gate', 'all'):
+        began = time.monotonic()
+        print(f'topic BM25 pass over {len(all_days)} days for {len(topics)} topics', flush=True)
+        for number, day in enumerate(all_days, 1):
             for tid, (ids, scores) in day_rankings(db, day, queries, keep).items():
                 series[tid][day] = scores[:20]
                 top_ids[(tid, day)] = ids
+            if number == 1 or number % 100 == 0 or number == len(all_days):
+                elapsed = time.monotonic() - began
+                print(f'  BM25 day {number}/{len(all_days)}: {elapsed:.0f}s, ETA {elapsed / number * (len(all_days) - number):.0f}s', flush=True)
     selected: dict[str, set[str]] = {}
     for tid in topics:
         wanted_days = set(judged_days.get(tid, set()))
-        if shared['days'] == 'gate':
+        if shared['days'] == 'all':
+            wanted_days = set(all_days)
+        elif shared['days'] == 'gate':
             best = [series[tid][d][0] if d in series[tid] and series[tid][d] else 0.0 for d in all_days]
             wanted_days |= loose_gate_days(all_days, best, shared['loose_quantile'], shared['loose_window'], shared['loose_warmup'])
         selected[tid] = wanted_days
@@ -146,10 +156,14 @@ def main() -> None:
             continue
         if missing:
             if settings['model'] not in models:
+                loading = time.monotonic()
+                print(f'loading {settings["model"]}', flush=True)
                 models[settings['model']] = load_scorer(settings['model'], settings['device'])
+                print(f'loaded {settings["model"]} in {time.monotonic() - loading:.0f}s', flush=True)
             model = models[settings['model']]
             missing.sort(key=lambda key: (len(pairs[key][1]), pairs[key][1]))
             chunk = settings['batch_size'] * 40
+            scoring = time.monotonic()
             for start in range(0, len(missing), chunk):
                 part = missing[start:start + chunk]
                 predicted = model.predict([pairs[key] for key in part], batch_size=settings['batch_size'], show_progress_bar=False)
@@ -157,7 +171,9 @@ def main() -> None:
                     cached[key] = float(score)
                 if (start // chunk) % settings['save_chunks'] == settings['save_chunks'] - 1 or start + chunk >= len(missing):
                     save_cache(cache_path, cached)
-                print(f'scored {min(start + chunk, len(missing))}/{len(missing)}', flush=True)
+                done = min(start + chunk, len(missing))
+                rate = done / (time.monotonic() - scoring)
+                print(f'scored {done}/{len(missing)}: {rate:.0f} window pairs/s, ETA {(len(missing) - done) / rate / 60:.0f} min', flush=True)
         scores = {f'{tid}|{day}|{doc_id}|{qid}': aggregate([cached[key] for key in keys], settings['aggregate'])
                   for tid, day, doc_id, qid, keys in index}
         out_dir = Path(settings['out_dir']) / settings['tag']

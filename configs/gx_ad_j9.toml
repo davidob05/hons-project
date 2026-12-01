@@ -1,0 +1,19 @@
+[run]
+shortlist = 5
+query = "label_narrative_questions"
+days = "all"
+topics_only = ["cd2026_001", "cd2026_002"]
+model = "autotrust/JEV-9B"
+window_words = 200
+window_stride = 100
+batch_size = 64
+device = "cuda"
+save_chunks = 2
+
+[[cell]]
+tag = "gx_ad_j9_lq"
+template = "{label}: {question}"
+
+[[cell]]
+tag = "gx_ad_j9_q"
+template = "{question}"

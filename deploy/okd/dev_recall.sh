@@ -28,6 +28,6 @@ python -m hons.scripts.retrieval_recall \
     configs/bm25_doc_both.toml \
     configs/dense_win100_minilm_both.toml \
     configs/fused_win200_minilm_label.toml \
-    --topic-queries label_narrative_questions label_narrative \
+    --topic-queries label_narrative_questions label_narrative label \
     --device cuda --workers "$WORKERS" --out "$OUT" 2>&1 | grep --line-buffered -v 'Java started' | tee "$LOG"
 echo "done -> $OUT"
