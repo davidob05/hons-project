@@ -1,0 +1,5 @@
+{
+  "method": "31 judged test topics sorted by number of days with a relevant document, cut into strata of 5, 5, 5, 5, 5 and 6, one topic drawn per stratum with random.Random(20261204)",
+  "tuning": ["cd2026_001", "cd2026_007", "cd2026_009", "cd2026_016", "cd2026_043", "cd2026_050"],
+  "held_out": ["cd2026_002", "cd2026_003", "cd2026_004", "cd2026_005", "cd2026_006", "cd2026_013", "cd2026_019", "cd2026_022", "cd2026_023", "cd2026_024", "cd2026_025", "cd2026_028", "cd2026_030", "cd2026_032", "cd2026_034", "cd2026_036", "cd2026_037", "cd2026_038", "cd2026_039", "cd2026_041", "cd2026_044", "cd2026_045", "cd2026_046", "cd2026_048", "cd2026_049"]
+}

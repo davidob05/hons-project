@@ -1,0 +1,22 @@
+[run]
+topics = "/mnt/primary/cdet/test-data/cd2026-test-topics.jsonl"
+judgments = ["/mnt/primary/cdet/test-data/cd2026-test-topics.jsonl"]
+shortlist = 5
+query = "label_narrative_questions"
+days = "all"
+topics_only = ["cd2026_007"]
+model = "castorini/monot5-base-msmarco"
+window_words = 200
+window_stride = 100
+batch_size = 64
+device = "cuda"
+save_chunks = 10
+cache_dir = "cache/t6_p1"
+
+[[cell]]
+tag = "t6_t5_lq_p1"
+template = "{label}: {question}"
+
+[[cell]]
+tag = "t6_t5_q_p1"
+template = "{question}"
