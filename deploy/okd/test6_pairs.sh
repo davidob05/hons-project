@@ -4,8 +4,8 @@ set -euo pipefail
 
 POD="${1:-}"
 case "$POD" in
-    1|2|3|4) ;;
-    *) echo "usage: test6_pairs.sh <1|2|3|4>   (JEV-9B on configs/t6_j9_pN.toml, then monoT5 on configs/t6_t5_pN.toml)"; exit 2 ;;
+    1|2|3|4|5) ;;
+    *) echo "usage: test6_pairs.sh <1|2|3|4|5>   (JEV-9B on configs/t6_j9_pN.toml, then monoT5 on configs/t6_t5_pN.toml, each if it exists)"; exit 2 ;;
 esac
 
 export DATA="${DATA:-/mnt/primary/cdet}"
@@ -43,6 +43,7 @@ python -c "from transformers.utils.import_utils import is_flash_linear_attention
 
 for MODEL in j9 t5; do
     CONFIG="configs/t6_${MODEL}_p$POD.toml"
+    [ -f "$CONFIG" ] || { stamp "no $CONFIG for job $POD, skipping"; continue; }
     TAGS="$(python -c "import tomllib, sys; print(' '.join(c['tag'] for c in tomllib.load(open(sys.argv[1], 'rb'))['cell']))" "$CONFIG")"
     DONE=1
     for TAG in $TAGS; do
@@ -60,5 +61,6 @@ done
 
 stamp "pod $POD: everything finished"
 for MODEL in j9 t5; do
+    [ -f "configs/t6_${MODEL}_p$POD.toml" ] || continue
     python -c "import tomllib, sys; [print('  $DATA/runs/' + c['tag'] + '/pair_scores.json') for c in tomllib.load(open(sys.argv[1], 'rb'))['cell']]" "configs/t6_${MODEL}_p$POD.toml"
 done

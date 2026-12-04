@@ -4,19 +4,15 @@ judgments = ["/mnt/primary/cdet/test-data/cd2026-test-topics.jsonl"]
 shortlist = 5
 query = "label_narrative_questions"
 days = "all"
-topics_only = ["cd2026_016", "cd2026_050"]
-model = "castorini/monot5-base-msmarco"
+topics_only = ["cd2026_016"]
+model = "autotrust/JEV-9B"
 window_words = 200
 window_stride = 100
 batch_size = 64
 device = "cuda"
-save_chunks = 10
-cache_dir = "cache/t6_p4"
+save_chunks = 2
+cache_dir = "cache/t6_p5"
 
 [[cell]]
-tag = "t6_t5_lq_p4"
+tag = "t6_j9_lq_p5"
 template = "{label}: {question}"
-
-[[cell]]
-tag = "t6_t5_q_p4"
-template = "{question}"
