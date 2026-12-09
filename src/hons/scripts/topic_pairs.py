@@ -82,6 +82,7 @@ def main() -> None:
     config = tomllib.loads(args.config.read_text())
     shared = {'model': 'castorini/monot5-base-msmarco', 'shortlist': 10, 'query': 'label_narrative_questions', 'days': 'judged',
               'loose_quantile': 0.6, 'loose_window': 60, 'loose_warmup': 30,
+              'question_extra': 0, 'extra_only': False,
               'window_words': 200, 'window_stride': 100, 'batch_size': 32, 'aggregate': 'max', 'device': None, 'save_chunks': 25,
               'topics': 'data/dev-topics-all-docs.jsonl', 'db': 'docs.db', 'cache_dir': 'cache/rerank_offline', 'out_dir': 'runs',
               'judgments': ['data/dev-topics-all-docs.jsonl', 'data/silver-judgments.jsonl'], **config.get('run', {})}
@@ -95,6 +96,19 @@ def main() -> None:
     judged_days = assessed_days([Path(p) for p in shared['judgments']], Path(shared['db']))
     keep = shared['shortlist']
     queries = {tid: topic_query(topic, shared['query']) for tid, topic in topics.items()}
+    extra_count = shared['question_extra']
+    question_queries = {f'{tid}|{q["qid"]}': q['question'] for tid, topic in topics.items() for q in topic['questions']} if extra_count else {}
+    question_top: dict[tuple[str, str, str], list[str]] = {}
+
+    def rank_day(day: str, tids: list[str]) -> dict[str, tuple[list[str], list[float]]]:
+        asked = {tid: queries[tid] for tid in tids}
+        asked.update({key: text for key, text in question_queries.items() if key.split('|', 1)[0] in tids})
+        found = day_rankings(db, day, asked, keep)
+        for key in question_queries:
+            tid, qid = key.split('|', 1)
+            if key in found:
+                question_top[(tid, day, qid)] = found[key][0][:extra_count]
+        return {tid: found[tid] for tid in tids}
     all_days = [row[0] for row in db.execute('select distinct day from documents order by day')]
     series: dict[str, dict[str, list[float]]] = {tid: {} for tid in topics}
     top_ids: dict[tuple[str, str], list[str]] = {}
@@ -104,7 +118,7 @@ def main() -> None:
         began = time.monotonic()
         print(f'topic BM25 pass over {len(all_days)} days for {len(topics)} topics', flush=True)
         for number, day in enumerate(all_days, 1):
-            for tid, (ids, scores) in day_rankings(db, day, queries, keep).items():
+            for tid, (ids, scores) in rank_day(day, list(topics)).items():
                 series[tid][day] = scores[:20]
                 top_ids[(tid, day)] = ids
             if number == 1 or number % 100 == 0 or number == len(all_days):
@@ -125,8 +139,20 @@ def main() -> None:
         if (tid, day) in top_ids:
             ranking[(tid, day)] = top_ids[(tid, day)][:keep]
         else:
-            ranking[(tid, day)] = day_rankings(db, day, {tid: queries[tid]}, keep)[tid][0][:keep]
+            ranking[(tid, day)] = rank_day(day, [tid])[tid][0][:keep]
+    extra: dict[tuple[str, str, str], list[str]] = {}
+    for tid, day in topic_days:
+        for question in topics[tid]['questions']:
+            added = [doc for doc in question_top.get((tid, day, question['qid']), []) if doc not in ranking[(tid, day)]]
+            if added:
+                extra[(tid, day, question['qid'])] = added
     print(f'topics {sorted(topics)}; days mode {shared["days"]}; selected topic-days per topic {{{", ".join(f"{t}: {len(selected[t])}" for t in sorted(selected))}}}; shortlist of {keep}; query {shared["query"]}', flush=True)
+    if extra_count:
+        per_topic = {tid: sum(len(docs) for (t, _, _), docs in extra.items() if t == tid) for tid in topics}
+        asked = {tid: len(topics[tid]['questions']) * len(selected[tid]) for tid in topics}
+        print(f'question BM25 (question text only) adds its top {extra_count} where not already shortlisted: '
+              + ', '.join(f'{tid} {per_topic[tid]} documents over {asked[tid]} question-days ({per_topic[tid] / max(asked[tid], 1):.2f} each)' for tid in sorted(topics))
+              + ('; only these added pairs are scored' if shared['extra_only'] else ''), flush=True)
 
     models: dict = {}
     window_memo: dict[str, list[str]] = {}
@@ -138,12 +164,12 @@ def main() -> None:
         for tid, day in topic_days:
             topic = topics[tid]
             label = topic['label'].replace('-', ' ').replace('_', ' ')
-            for doc_id in ranking[(tid, day)]:
-                passages = window_texts(db, doc_id, settings['window_words'], settings['window_stride'], window_memo)
-                for question in topic['questions']:
-                    query = template.format(label=label, narrative=topic['narrative'], question=question['question'])
+            for question in topic['questions']:
+                query = template.format(label=label, narrative=topic['narrative'], question=question['question'])
+                shared_docs = [] if settings['extra_only'] else ranking[(tid, day)]
+                for doc_id in shared_docs + extra.get((tid, day, question['qid']), []):
                     keys = []
-                    for passage in passages:
+                    for passage in window_texts(db, doc_id, settings['window_words'], settings['window_stride'], window_memo):
                         key = pair_key(query, passage)
                         pairs[key] = (query, passage)
                         keys.append(key)
@@ -181,6 +207,8 @@ def main() -> None:
         result = {'tag': settings['tag'], 'model': settings['model'], 'template': template, 'query': settings['query'],
                   'shortlist_size': settings['shortlist'], 'window_words': settings['window_words'], 'window_stride': settings['window_stride'],
                   'shortlist': {f'{tid}|{day}': docs for (tid, day), docs in ranking.items()}, 'scores': scores,
+                  'question_extra': extra_count, 'extra_only': settings['extra_only'],
+                  'extra': {f'{tid}|{day}|{qid}': docs for (tid, day, qid), docs in extra.items()},
                   'selected_days': {tid: sorted(days) for tid, days in selected.items()},
                   'series': series, 'top_ids': {f'{tid}|{day}': ids for (tid, day), ids in top_ids.items()}}
         (out_dir / 'pair_scores.json').write_text(json.dumps(result))
