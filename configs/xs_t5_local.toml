@@ -1,0 +1,20 @@
+[run]
+topics = "ignored/cd2026-test-topics.jsonl.jsonl"
+judgments = ["ignored/cd2026-test-topics.jsonl.jsonl"]
+shortlist = 5
+query = "label_narrative_questions"
+days = "all"
+topics_only = ["cd2026_050"]
+extra_docs = "docs/tuning_results/topic_expansion_extras_test.json"
+extra_only = true
+model = "castorini/monot5-base-msmarco"
+window_words = 200
+window_stride = 100
+batch_size = 16
+device = "cpu"
+save_chunks = 2
+cache_dir = "cache/xs_t5"
+
+[[cell]]
+tag = "xs_t5_lq"
+template = "{label}: {question}"

@@ -82,7 +82,7 @@ def main() -> None:
     config = tomllib.loads(args.config.read_text())
     shared = {'model': 'castorini/monot5-base-msmarco', 'shortlist': 10, 'query': 'label_narrative_questions', 'days': 'judged',
               'loose_quantile': 0.6, 'loose_window': 60, 'loose_warmup': 30,
-              'question_extra': 0, 'extra_only': False,
+              'question_extra': 0, 'extra_only': False, 'extra_docs': None,
               'window_words': 200, 'window_stride': 100, 'batch_size': 32, 'aggregate': 'max', 'device': None, 'save_chunks': 25,
               'topics': 'data/dev-topics-all-docs.jsonl', 'db': 'docs.db', 'cache_dir': 'cache/rerank_offline', 'out_dir': 'runs',
               'judgments': ['data/dev-topics-all-docs.jsonl', 'data/silver-judgments.jsonl'], **config.get('run', {})}
@@ -146,6 +146,21 @@ def main() -> None:
             added = [doc for doc in question_top.get((tid, day, question['qid']), []) if doc not in ranking[(tid, day)]]
             if added:
                 extra[(tid, day, question['qid'])] = added
+    if shared['extra_docs']:
+        listed = json.load(open(shared['extra_docs']))
+        added_docs = 0
+        for key, docs in listed.items():
+            tid, day = key.split('|')
+            if tid not in topics or day not in selected[tid]:
+                continue
+            for question in topics[tid]['questions']:
+                current = extra.setdefault((tid, day, question['qid']), [])
+                new = [doc for doc in docs if doc not in ranking[(tid, day)] and doc not in current]
+                current.extend(new)
+                added_docs += len(new)
+        extra = {key: docs for key, docs in extra.items() if docs}
+        print(f'{shared["extra_docs"]} adds {added_docs} document-question pairs on '
+              f'{len({(t, d) for t, d, _ in extra})} topic-days' + ('; only these added pairs are scored' if shared['extra_only'] else ''), flush=True)
     print(f'topics {sorted(topics)}; days mode {shared["days"]}; selected topic-days per topic {{{", ".join(f"{t}: {len(selected[t])}" for t in sorted(selected))}}}; shortlist of {keep}; query {shared["query"]}', flush=True)
     if extra_count:
         per_topic = {tid: sum(len(docs) for (t, _, _), docs in extra.items() if t == tid) for tid in topics}

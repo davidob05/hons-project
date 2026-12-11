@@ -1,0 +1,20 @@
+[run]
+topics = "/mnt/primary/cdet/test-data/cd2026-test-topics.jsonl"
+judgments = ["/mnt/primary/cdet/test-data/cd2026-test-topics.jsonl"]
+shortlist = 5
+query = "label_narrative_questions"
+days = "all"
+topics_only = ["cd2026_050"]
+extra_docs = "docs/tuning_results/topic_expansion_extras_test.json"
+extra_only = true
+model = "autotrust/JEV-9B"
+window_words = 200
+window_stride = 100
+batch_size = 64
+device = "cuda"
+save_chunks = 2
+cache_dir = "cache/xs_j9"
+
+[[cell]]
+tag = "xs_j9_lq"
+template = "{label}: {question}"
