@@ -18,7 +18,6 @@ ignored/*
 /*.log
 /*.tgz
 /run.json
-
 /my-run.json
 /llm_labels.json
 docs/false_alarm_review.md
@@ -30,3 +29,16 @@ docs/tuning_results/fp_review/
 docs/tuning_results/unjudged_review/
 docs/tuning_results/gate_examples_official.json
 docs/tuning_results/window_reading_official.md
+/Change_Detection_Results.pptx
+/status_report.tex
+docs/APPROACHES_AND_RESULTS.md
+docs/PIPELINE_RESULTS.md
+docs/PLAN_GX_FOLLOWUP.md
+docs/STAGE2_OPTIONS.md
+docs/SUPERVISOR_RESULTS.md
+docs/dev_results/
+docs/false_alarm_labels.csv
+docs/figures/
+docs/jev_results/
+docs/test_results/
+docs/tuning_results/
