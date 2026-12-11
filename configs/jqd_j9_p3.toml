@@ -1,0 +1,18 @@
+[run]
+topics = "/mnt/primary/cdet/test-data/cd2026-test-topics.jsonl"
+judgments = ["/mnt/primary/cdet/test-data/cd2026-test-topics.jsonl"]
+shortlist = 5
+query = "label_narrative_questions"
+days = "all"
+topics_only = ["cd2026_009", "cd2026_050", "cd2026_016"]
+model = "autotrust/JEV-9B"
+window_words = 100000
+window_stride = 100000
+batch_size = 16
+device = "cuda"
+save_chunks = 2
+cache_dir = "cache/jqd_p3"
+
+[[cell]]
+tag = "jqd_j9_sq_p3"
+template = "{question} (This is one of several questions tracked on the topic {label}. Count only information that answers this specific question, not information about the topic in general or about another aspect of it.)"
