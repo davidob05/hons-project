@@ -29,10 +29,11 @@ SOURCES = {
     'test': {'t5:lq': ['runs/t6_t5_lq_p*/pair_scores.json'], 't5:q': ['runs/t6_t5_q_p*/pair_scores.json'],
              'jev:lq': ['runs/t6_j9_lq_p*/pair_scores.json'], 'jev:q': ['runs/t6_j9_q_p*/pair_scores.json']},
 }
-MIXES = {f'{combo}:{template}': (f't5:{template}', f'jev:{template}') for combo in ('mix', 'min', 'geo', 'and') for template in ('lq', 'q')}
-COMBINE = {'mix': lambda a, b: math.log((math.exp(a) + math.exp(b)) / 2), 'min': min, 'geo': lambda a, b: (a + b) / 2, 'and': lambda a, b: b}
+MIXES = {f'{combo}:{template}': (f't5:{template}', f'jev:{template}') for combo in ('mix', 'min', 'geo', 'and', 'soft') for template in ('lq', 'q')}
+COMBINE = {'mix': lambda a, b: math.log((math.exp(a) + math.exp(b)) / 2), 'min': min, 'geo': lambda a, b: (a + b) / 2, 'and': lambda a, b: b, 'soft': lambda a, b: b}
 COMBINED = {'mix': 'the mean of the probabilities', 'min': 'the smaller probability', 'geo': 'the geometric mean of the probabilities',
-            'and': 'JEV, each document returned only if monoT5 also passes the rule against its own history'}
+            'and': 'JEV, each document returned only if monoT5 also passes the rule against its own history',
+            'soft': 'JEV, each document returned if the mean of its JEV and monoT5 ranks in their histories passes the quantile'}
 SETS = {
     'dev': {'topics': Path('data/dev-topics-all-docs.jsonl'), 'judgments': [Path('data/dev-topics-all-docs.jsonl'), Path('data/silver-judgments.jsonl')],
             'base_run': 'bm25_doc_both'},
@@ -153,6 +154,41 @@ def pooled_pass(values: list[tuple[str, float]], pooled_by_day: dict[str, list[f
             for x in pooled_recent.popleft():
                 del pooled_ranked[bisect.bisect_left(pooled_ranked, x)]
     return passed
+
+
+def history_ranks(values: list[tuple[str, float]], pooled_by_day: dict[str, list[float]] | None, doc_values: dict[str, dict[str, float]], mode: str,
+                  window: int, warmup: int) -> dict[str, dict[str, float] | None]:
+    weight = float(mode.split(':')[1]) if mode.startswith('blend:') else None
+    recent: collections.deque = collections.deque()
+    ranked: list[float] = []
+    pooled_recent: collections.deque = collections.deque()
+    pooled_ranked: list[float] = []
+    out: dict[str, dict[str, float] | None] = {}
+    for day, value in values:
+        if len(recent) < warmup:
+            out[day] = None
+        else:
+            ranks = {}
+            for doc, v in doc_values[day].items():
+                own = bisect.bisect_left(ranked, v) / len(ranked)
+                if mode == 'own':
+                    ranks[doc] = own
+                    continue
+                pooled = bisect.bisect_left(pooled_ranked, v) / len(pooled_ranked)
+                ranks[doc] = pooled if mode == 'pooled' else min(own, pooled) if mode == 'floor' else weight * own + (1 - weight) * pooled
+            out[day] = ranks
+        recent.append(value)
+        bisect.insort(ranked, value)
+        if mode != 'own':
+            pooled_recent.append(pooled_by_day[day])
+            for x in pooled_by_day[day]:
+                bisect.insort(pooled_ranked, x)
+        if len(recent) > window:
+            del ranked[bisect.bisect_left(ranked, recent.popleft())]
+            if mode != 'own':
+                for x in pooled_recent.popleft():
+                    del pooled_ranked[bisect.bisect_left(pooled_ranked, x)]
+    return out
 
 
 def fuse(docs: list[str], values: list[dict[str, float]], k: int) -> list[str]:
@@ -345,7 +381,9 @@ def main() -> None:
     if mode != 'own' and (args.question_rules != ['quantile'] or args.stage != 'question' or not args.doc_gate):
         raise SystemExit(f'--question-history {mode} needs --stage question --doc-gate --question-rules quantile')
     for name in args.models:
-        if name.startswith('and:'):
+        if name.startswith('soft:') and (args.question_rules != ['quantile'] or args.stage != 'question' or not args.doc_gate):
+            raise SystemExit(f'{name} is a per-document question gate on history ranks: use it with --stage question --doc-gate --question-rules quantile')
+        if name.startswith(('and:', 'soft:')):
             if not set(MIXES[name]) <= set(args.models):
                 raise SystemExit(f'{name} needs {" and ".join(MIXES[name])} in --models too')
             if not args.question_rules or set(args.question_rules) - {'quantile', 'mad'} or args.stage != 'question' or not args.doc_gate:
@@ -627,7 +665,7 @@ def main() -> None:
         return sorted(keys), uncovered
 
     def question_speak(signal: str, rule: str, param: float | None, threshold: float | None) -> set[tuple[str, str, str]]:
-        if signal.startswith('and:') or (args.question_history != 'own' and ':' in signal):
+        if signal.startswith(('and:', 'soft:')) or (args.question_history != 'own' and ':' in signal):
             return set(question_docs(signal, rule, param))
         series = question_signals[signal]
         if rule in ('top fraction', 'margin'):
@@ -654,10 +692,41 @@ def main() -> None:
             return pooled_pass(values, pooled_cache[signal][tid], doc_values, args.question_history, param, args.question_window, args.question_warmup, open_warmup, warm)
         return history_pass(values, doc_values, rule, param, args.question_window, args.question_warmup, open_warmup, warm)
 
+    rank_cache: dict = {}
+
+    def gate_ranks(signal: str, tid: str, qid: str) -> dict[str, dict[str, float] | None]:
+        if (signal, tid, qid) not in rank_cache:
+            values = question_signals[signal][(tid, qid)]
+            doc_values = {day: {doc: pair[signal][f'{tid}|{day}|{doc}|{qid}'] for doc in shortlist[(tid, day)]} for day, _ in values}
+            pooled = None
+            if args.question_history != 'own':
+                if signal not in pooled_cache:
+                    pooled_cache[signal] = collections.defaultdict(lambda: collections.defaultdict(list))
+                    for (t, _), series in question_signals[signal].items():
+                        for day, value in series:
+                            pooled_cache[signal][t][day].append(value)
+                pooled = pooled_cache[signal][tid]
+            rank_cache[(signal, tid, qid)] = history_ranks(values, pooled, doc_values, args.question_history, args.question_window, args.question_warmup)
+        return rank_cache[(signal, tid, qid)]
+
     def question_docs(signal: str, rule: str, param: float | None) -> dict[tuple[str, str, str], list[str]]:
         out = {}
         for tid, qid in question_signals[signal]:
-            if signal.startswith('and:'):
+            if signal.startswith('soft:'):
+                t5_name, jev_name = MIXES[signal]
+                parts = [gate_ranks(name, tid, qid) for name in (jev_name, t5_name, *args.and_extra)]
+                passed = {}
+                for day, ranks in parts[0].items():
+                    if param is None:
+                        passed[day] = list(shortlist[(tid, day)])
+                    elif ranks is None:
+                        if open_warmup and (tid, qid, day) in ordered:
+                            passed[day] = ordered[(tid, qid, day)][:args.warmup_depth]
+                    else:
+                        keep = [doc for doc in ranks if sum(part[day][doc] for part in parts) / len(parts) > param]
+                        if keep:
+                            passed[day] = keep
+            elif signal.startswith('and:'):
                 t5_name, jev_name = MIXES[signal]
                 jev_passed = gate_pass(jev_name, tid, qid, rule, param)
                 t5_param = param if param is None or args.and_quantile is None else args.and_quantile
