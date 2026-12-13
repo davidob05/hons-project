@@ -1,0 +1,12 @@
+[run]
+topics = "/mnt/primary/cdet/test-data/cd2026-test-topics.jsonl"
+shortlist = "runs/mqv_shortlist.json"
+db = "docs.db"
+topics_only = ["cd2026_043", "cd2026_050"]
+model = "Qwen/Qwen3.5-9B"
+max_doc_tokens = 3072
+shortlist_size = 5
+device = "cuda"
+save_every = 250
+tag = "mqv_q9_p3"
+out = "runs/mqv_q9_p3"

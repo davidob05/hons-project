@@ -1,0 +1,159 @@
+import argparse
+import json
+import math
+import os
+import sqlite3
+import time
+import tomllib
+from pathlib import Path
+
+SYSTEM = ('You help a news analyst who follows a topic through a fixed list of questions. '
+          'You read one article at a time and say which of the questions it answers.')
+INSTRUCTION = ('For each question, answer yes if the article contains information that answers that question, and no otherwise. '
+               'Most articles answer none of the questions or only one or two. '
+               'Count a question only if the information is about that question itself, not about the topic in general or about one of the other questions. '
+               'Reply with one line per question, in order, in the form "Q1: yes" or "Q1: no".')
+
+
+def load_model(name: str, device: str):
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(name)
+    try:
+        model = AutoModelForCausalLM.from_pretrained(name, dtype=torch.bfloat16, device_map=device)
+        kind = 'AutoModelForCausalLM'
+    except (ValueError, KeyError) as error:
+        from transformers import AutoModelForImageTextToText
+
+        print(f'AutoModelForCausalLM refused {name} ({error}); loading with AutoModelForImageTextToText', flush=True)
+        model = AutoModelForImageTextToText.from_pretrained(name, dtype=torch.bfloat16, device_map=device)
+        kind = 'AutoModelForImageTextToText'
+    return tokenizer, model.eval(), kind
+
+
+def single_token(tokenizer, text: str) -> int:
+    ids = tokenizer(text, add_special_tokens=False)['input_ids']
+    if len(ids) != 1:
+        raise SystemExit(f'{text!r} is {len(ids)} tokens for this tokenizer ({ids}); the verifier needs it to be one')
+    return ids[0]
+
+
+def truncate(tokenizer, text: str, most: int) -> str:
+    ids = tokenizer(text, add_special_tokens=False)['input_ids']
+    if len(ids) <= most:
+        return text
+    head = int(most * 0.6)
+    return tokenizer.decode(ids[:head]) + '\n[...]\n' + tokenizer.decode(ids[len(ids) - (most - head):])
+
+
+def prompt_ids(tokenizer, topic: dict, day: str, article: str) -> list[int]:
+    questions = '\n'.join(f'Q{i}: {q["question"]}' for i, q in enumerate(topic['questions'], 1))
+    user = (f'Topic: {topic["label"].replace("-", " ")}\nNarrative: {topic["narrative"]}\n\nQuestions:\n{questions}\n\n'
+            f'Article (published {day}):\n{article}\n\n{INSTRUCTION}')
+    messages = [{'role': 'system', 'content': SYSTEM}, {'role': 'user', 'content': user}]
+    try:
+        text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+    except TypeError:
+        text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    return tokenizer(text + 'Q1:', add_special_tokens=False)['input_ids']
+
+
+def verify(model, tokenizer, ids: list[int], n: int, yes: int, no: int, device: str) -> list[float]:
+    import torch
+
+    out = []
+    with torch.no_grad():
+        result = model(input_ids=torch.tensor([ids], device=device), use_cache=True)
+        for i in range(1, n + 1):
+            logits = result.logits[0, -1].float()
+            pair = torch.log_softmax(torch.stack([logits[yes], logits[no]]), dim=0)
+            out.append(float(pair[0]))
+            if i == n:
+                break
+            choice = yes if pair[0] >= pair[1] else no
+            step = [choice] + tokenizer(f'\nQ{i + 1}:', add_special_tokens=False)['input_ids']
+            result = model(input_ids=torch.tensor([step], device=device), past_key_values=result.past_key_values, use_cache=True)
+    return out
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description='Score every shortlisted document against all of its topic\'s questions in one prompt with an instruction-tuned LLM: '
+                                            'the model answers Q1 to Qn in order with yes or no, and each pair\'s score is the log probability of yes against no at that question')
+    p.add_argument('--config', type=Path, required=True)
+    p.add_argument('--smoke', type=int, default=0, help='score only this many documents, print the first in full, and write nothing')
+    a = p.parse_args()
+    cfg = tomllib.load(open(a.config, 'rb'))['run']
+    start = time.time()
+    log = lambda m: print(f'[{time.strftime("%H:%M:%S")} +{(time.time() - start) / 60:5.1f}m] {m}', flush=True)
+
+    out_dir = Path(cfg['out'])
+    topics = {t['tid']: t for t in map(json.loads, open(cfg['topics'])) if t['tid'] in cfg['topics_only']}
+    missing = sorted(set(cfg['topics_only']) - set(topics))
+    if missing:
+        raise SystemExit(f'topics not in {cfg["topics"]}: {missing}')
+    shortlist_all = json.load(open(cfg['shortlist']))
+    shortlist = {k: v[:cfg.get('shortlist_size', 5)] for k, v in shortlist_all.items() if k.split('|')[0] in topics}
+    items = sorted((k.split('|')[0], k.split('|')[1], doc) for k, docs in shortlist.items() for doc in docs)
+    log(f'config {a.config}: topics {", ".join(sorted(topics))}; {len(shortlist):,} topic-days, {len(items):,} documents to verify, '
+        f'{sum(len(topics[t]["questions"]) for t, _, _ in items):,} pairs')
+
+    db = sqlite3.connect(cfg['db'])
+    wanted = sorted({doc for _, _, doc in items})
+    text = {}
+    for i in range(0, len(wanted), 900):
+        part = wanted[i:i + 900]
+        text.update(db.execute(f"select id, text from documents where id in ({','.join('?' * len(part))})", part).fetchall())
+    absent = [d for d in wanted if d not in text]
+    log(f'{len(text):,} of {len(wanted):,} document texts read from {cfg["db"]}' + (f'; {len(absent)} missing, scored on an empty article' if absent else ''))
+
+    partial = out_dir / 'partial.json'
+    scores: dict[str, float] = {}
+    done: set[str] = set()
+    if partial.exists() and not a.smoke:
+        saved = json.load(open(partial))
+        scores, done = saved['scores'], set(saved['done'])
+        log(f'resuming: {len(done):,} documents already verified ({len(scores):,} pairs) from {partial}')
+
+    device = cfg.get('device', 'cuda')
+    log(f'loading {cfg["model"]} on {device}')
+    tokenizer, model, kind = load_model(cfg['model'], device)
+    yes, no = single_token(tokenizer, ' yes'), single_token(tokenizer, ' no')
+    log(f'model loaded with {kind}; " yes" is token {yes}, " no" is token {no}; articles cut to {cfg["max_doc_tokens"]} tokens (first 60%, last 40%)')
+
+    todo = [it for it in items if '|'.join(it) not in done]
+    if a.smoke:
+        todo = todo[:a.smoke]
+    save_every = cfg.get('save_every', 250)
+    run_start, tokens, last_save = time.time(), 0, 0
+    for number, (tid, day, doc) in enumerate(todo, 1):
+        topic = topics[tid]
+        ids = prompt_ids(tokenizer, topic, day, truncate(tokenizer, text.get(doc, ''), cfg['max_doc_tokens']))
+        values = verify(model, tokenizer, ids, len(topic['questions']), yes, no, device)
+        tokens += len(ids)
+        for q, v in zip(topic['questions'], values):
+            scores[f'{tid}|{day}|{doc}|{q["qid"]}'] = v
+        done.add(f'{tid}|{day}|{doc}')
+        if a.smoke and number == 1:
+            print(tokenizer.decode(ids)[-3000:], flush=True)
+            print('P(yes) by question: ' + ', '.join(f'Q{i} {math.exp(v):.2f}' for i, v in enumerate(values, 1)), flush=True)
+        if number in (1, 5, 20, 100) or number % 250 == 0 or number == len(todo):
+            rate = number / (time.time() - run_start)
+            log(f'{number:,}/{len(todo):,} documents, {rate:.2f}/s, {tokens / number:,.0f} prompt tokens each, ETA {(len(todo) - number) / rate / 60:.0f} min')
+        if not a.smoke and number - last_save >= save_every:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            tmp = partial.with_suffix('.tmp')
+            json.dump({'scores': scores, 'done': sorted(done)}, open(tmp, 'w'))
+            os.replace(tmp, partial)
+            last_save = number
+    if a.smoke:
+        log(f'smoke run of {len(todo)} documents finished; nothing written')
+        return
+    out_dir.mkdir(parents=True, exist_ok=True)
+    json.dump({'tag': cfg['tag'], 'model': cfg['model'], 'template': 'multi-question yes/no', 'max_doc_tokens': cfg['max_doc_tokens'],
+               'scores': scores, 'shortlist': shortlist}, open(out_dir / 'pair_scores.json', 'w'))
+    log(f'wrote {out_dir / "pair_scores.json"}: {len(scores):,} pairs over {len(done):,} documents')
+
+
+if __name__ == '__main__':
+    main()
