@@ -284,6 +284,10 @@ def main() -> None:
                         help='more pair score files for a model, for example jev:lq@test=runs/xs_j9_lq/pair_scores.json; only their scores are read, and scores already loaded win')
     parser.add_argument('--replace-scores', nargs='*', default=[], metavar='MODEL@SET=GLOB',
                         help='score files whose scores replace every loaded score for a model, for example t5:lq@test=runs/t6w_t5_top2/pair_scores.json (window_tests writes them); the shortlist and series still come from the usual files, and every loaded pair must have a replacement')
+    parser.add_argument('--model-scores', nargs='*', default=[], metavar='MODEL@SET=GLOB',
+                        help='score files for a model the built-in sources lack, for example ex:dm@test=runs/ex_dense_margin_causal/pair_scores.json (example_similarity writes them); name the model in --models')
+    parser.add_argument('--and-extra', nargs='*', default=[], metavar='MODEL',
+                        help='for and: signals, more models each returned document must also pass, at the swept quantile, against the same history as JEV and monoT5; each must be in --models')
     parser.add_argument('--question-quantiles', nargs='+', help='the question gate quantiles to sweep, open for no bar (default: open, 0 to 0.95 in steps of 0.05, 0.975, 0.99); for the full range use open, 0 to 0.85 by 0.05, 0.86 to 0.99 by 0.01, 0.995')
     parser.add_argument('--question-history', default='own',
                         help='with --doc-gate and the quantile rule, the history a document is ranked against: own (the question\'s daily bests), pooled (the daily bests of every question of the topic), floor (must pass both), or blend:W (W times its rank in its own history plus 1 - W times its rank in the pooled one must pass)')
@@ -346,6 +350,13 @@ def main() -> None:
                 raise SystemExit(f'{name} needs {" and ".join(MIXES[name])} in --models too')
             if not args.question_rules or set(args.question_rules) - {'quantile', 'mad'} or args.stage != 'question' or not args.doc_gate:
                 raise SystemExit(f'{name} is a per-document question gate: use it with --stage question --doc-gate --question-rules quantile (or mad)')
+    if set(args.and_extra) - set(args.models):
+        raise SystemExit(f'--and-extra {" ".join(sorted(set(args.and_extra) - set(args.models)))}: add them to --models too')
+    custom_sources: dict[tuple[str, str], list[str]] = {}
+    for spec in args.model_scores:
+        target, _, pattern = spec.partition('=')
+        spec_name, _, set_name = target.rpartition('@')
+        custom_sources.setdefault((spec_name, set_name), []).append(pattern)
     models = sorted(set(args.models) | {part for part in args.order if ':' in part})
     loaded = sorted({part for name in models for part in MIXES.get(name, (name,))})
     pair: dict[str, dict[str, float]] = {}
@@ -354,7 +365,8 @@ def main() -> None:
     for name in loaded:
         pair[name] = {}
         for set_name in args.sets:
-            paths = sorted(p for pattern in SOURCES[args.scores if set_name == 'dev' else set_name][name] for p in glob.glob(pattern))
+            patterns = custom_sources.get((name, set_name)) or SOURCES[args.scores if set_name == 'dev' else set_name].get(name, [])
+            paths = sorted(p for pattern in patterns for p in glob.glob(pattern))
             if not paths:
                 raise SystemExit(f'no {set_name} score files for {name}; copy them from the pod, or leave {name} out with --models')
             for path in paths:
@@ -651,6 +663,9 @@ def main() -> None:
                 t5_param = param if param is None or args.and_quantile is None else args.and_quantile
                 t5_passed = gate_pass(t5_name, tid, qid, rule, t5_param)
                 passed = {day: both for day, docs in jev_passed.items() for both in [[doc for doc in docs if doc in t5_passed.get(day, [])]] if both}
+                for extra in args.and_extra:
+                    extra_passed = gate_pass(extra, tid, qid, rule, param)
+                    passed = {day: kept for day, docs in passed.items() for kept in [[doc for doc in docs if doc in extra_passed.get(day, [])]] if kept}
             else:
                 passed = gate_pass(signal, tid, qid, rule, param)
             for day, docs in passed.items():
