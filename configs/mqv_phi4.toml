@@ -1,0 +1,12 @@
+[run]
+topics = "/mnt/primary/cdet/test-data/cd2026-test-topics.jsonl"
+shortlist = "runs/mqv_shortlist.json"
+db = "docs.db"
+topics_only = ["cd2026_001", "cd2026_007", "cd2026_009", "cd2026_016", "cd2026_043", "cd2026_050"]
+model = "microsoft/phi-4"
+max_doc_tokens = 3072
+shortlist_size = 5
+device = "cuda"
+save_every = 250
+tag = "mqv_phi4"
+out = "runs/mqv_phi4"

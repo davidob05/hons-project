@@ -47,8 +47,8 @@ def truncate(tokenizer, text: str, most: int) -> str:
     return tokenizer.decode(ids[:head]) + '\n[...]\n' + tokenizer.decode(ids[len(ids) - (most - head):])
 
 
-def prompt_ids(tokenizer, topic: dict, day: str, article: str) -> list[int]:
-    questions = '\n'.join(f'Q{i}: {q["question"]}' for i, q in enumerate(topic['questions'], 1))
+def prompt_ids(tokenizer, topic: dict, asked: list[dict], day: str, article: str) -> list[int]:
+    questions = '\n'.join(f'Q{i}: {q["question"]}' for i, q in enumerate(asked, 1))
     user = (f'Topic: {topic["label"].replace("-", " ")}\nNarrative: {topic["narrative"]}\n\nQuestions:\n{questions}\n\n'
             f'Article (published {day}):\n{article}\n\n{INSTRUCTION}')
     messages = [{'role': 'system', 'content': SYSTEM}, {'role': 'user', 'content': user}]
@@ -84,6 +84,9 @@ def main() -> None:
     p.add_argument('--smoke', type=int, default=0, help='score only this many documents, print the first in full, and write nothing')
     a = p.parse_args()
     cfg = tomllib.load(open(a.config, 'rb'))['run']
+    order = cfg.get('order', 'given')
+    if order not in ('given', 'reversed'):
+        raise SystemExit(f'order must be "given" or "reversed", got {order!r}')
     start = time.time()
     log = lambda m: print(f'[{time.strftime("%H:%M:%S")} +{(time.time() - start) / 60:5.1f}m] {m}', flush=True)
 
@@ -96,7 +99,7 @@ def main() -> None:
     shortlist = {k: v[:cfg.get('shortlist_size', 5)] for k, v in shortlist_all.items() if k.split('|')[0] in topics}
     items = sorted((k.split('|')[0], k.split('|')[1], doc) for k, docs in shortlist.items() for doc in docs)
     log(f'config {a.config}: topics {", ".join(sorted(topics))}; {len(shortlist):,} topic-days, {len(items):,} documents to verify, '
-        f'{sum(len(topics[t]["questions"]) for t, _, _ in items):,} pairs')
+        f'{sum(len(topics[t]["questions"]) for t, _, _ in items):,} pairs; questions asked in {order} order')
 
     db = sqlite3.connect(cfg['db'])
     wanted = sorted({doc for _, _, doc in items})
@@ -128,15 +131,16 @@ def main() -> None:
     run_start, tokens, last_save = time.time(), 0, 0
     for number, (tid, day, doc) in enumerate(todo, 1):
         topic = topics[tid]
-        ids = prompt_ids(tokenizer, topic, day, truncate(tokenizer, text.get(doc, ''), cfg['max_doc_tokens']))
-        values = verify(model, tokenizer, ids, len(topic['questions']), yes, no, device)
+        asked = topic['questions'] if order == 'given' else topic['questions'][::-1]
+        ids = prompt_ids(tokenizer, topic, asked, day, truncate(tokenizer, text.get(doc, ''), cfg['max_doc_tokens']))
+        values = verify(model, tokenizer, ids, len(asked), yes, no, device)
         tokens += len(ids)
-        for q, v in zip(topic['questions'], values):
+        for q, v in zip(asked, values):
             scores[f'{tid}|{day}|{doc}|{q["qid"]}'] = v
         done.add(f'{tid}|{day}|{doc}')
         if a.smoke and number == 1:
             print(tokenizer.decode(ids)[-3000:], flush=True)
-            print('P(yes) by question: ' + ', '.join(f'Q{i} {math.exp(v):.2f}' for i, v in enumerate(values, 1)), flush=True)
+            print('P(yes) by question as asked: ' + ', '.join(f'Q{i} ({q["qid"]}) {math.exp(v):.2f}' for i, (q, v) in enumerate(zip(asked, values), 1)), flush=True)
         if number in (1, 5, 20, 100) or number % 250 == 0 or number == len(todo):
             rate = number / (time.time() - run_start)
             log(f'{number:,}/{len(todo):,} documents, {rate:.2f}/s, {tokens / number:,.0f} prompt tokens each, ETA {(len(todo) - number) / rate / 60:.0f} min')
@@ -150,7 +154,7 @@ def main() -> None:
         log(f'smoke run of {len(todo)} documents finished; nothing written')
         return
     out_dir.mkdir(parents=True, exist_ok=True)
-    json.dump({'tag': cfg['tag'], 'model': cfg['model'], 'template': 'multi-question yes/no', 'max_doc_tokens': cfg['max_doc_tokens'],
+    json.dump({'tag': cfg['tag'], 'model': cfg['model'], 'template': f'multi-question yes/no, {order} order', 'order': order, 'max_doc_tokens': cfg['max_doc_tokens'],
                'scores': scores, 'shortlist': shortlist}, open(out_dir / 'pair_scores.json', 'w'))
     log(f'wrote {out_dir / "pair_scores.json"}: {len(scores):,} pairs over {len(done):,} documents')
 
