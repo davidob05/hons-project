@@ -6,12 +6,12 @@ POD="${1:-}"
 VARIANTS="${2:-jd jq}"
 case "$POD" in
     1|2|3|4|5) ;;
-    *) echo "usage: jev_variants.sh <1|2|3|4|5> [\"jd jq jqd\"]   (JEV-9B on whole documents, configs/jd_j9_pN.toml; with the question-specific prompt on windows, configs/jq_j9_pN.toml; or on whole documents, configs/jqd_j9_pN.toml, jobs 1 to 3)"; exit 2 ;;
+    *) echo "usage: jev_variants.sh <1|2|3|4|5> [\"jd jq jqd\"]   (JEV-9B on whole documents, configs/jd_j9_pN.toml; with the question-specific prompt on windows, configs/jq_j9_pN.toml; or on whole documents, configs/jqd_j9_pN.toml, jobs 1 to 3; or on whole documents for the 25 held-out topics, configs/jh_j9_pN.toml, jobs 1 to 3)"; exit 2 ;;
 esac
 for VARIANT in $VARIANTS; do
     case "$VARIANT" in
-        jd|jq|jqd) ;;
-        *) echo "unknown variant $VARIANT (jd, jq or jqd)"; exit 2 ;;
+        jd|jq|jqd|jh) ;;
+        *) echo "unknown variant $VARIANT (jd, jq, jqd or jh)"; exit 2 ;;
     esac
 done
 
@@ -60,7 +60,7 @@ for VARIANT in $VARIANTS; do
         stamp "$CONFIG already finished ($TAGS), skipping"
         continue
     fi
-    if [ "$VARIANT" = jd ] || [ "$VARIANT" = jqd ]; then
+    if [ "$VARIANT" = jd ] || [ "$VARIANT" = jqd ] || [ "$VARIANT" = jh ]; then
         export JEV_MAX_TOKENS=4096
     else
         unset JEV_MAX_TOKENS
