@@ -7,7 +7,6 @@ export BRANCH="${BRANCH:-main}"
 CONFIG="${1:-configs/mqv_q9.toml}"
 TOPICS=/mnt/primary/cdet/test-data/cd2026-test-topics.jsonl
 [ -s "$TOPICS" ] || { echo "missing test topics: $TOPICS (copy them to the pod volume first)"; exit 2; }
-[ -s "$DATA/runs/mqv_shortlist.json" ] || { echo "missing $DATA/runs/mqv_shortlist.json; copy it from your machine: oc cp runs/mqv_shortlist.json <pod>:$DATA/runs/mqv_shortlist.json"; exit 2; }
 
 START=$(date +%s)
 stamp() { echo "[$(date +%H:%M:%S) +$(( ($(date +%s) - START) / 60 ))m] $*"; }
@@ -40,6 +39,9 @@ python -c "from transformers.utils.import_utils import is_flash_linear_attention
 [ -f "$CONFIG" ] || { echo "no config $CONFIG in the repo at $(git rev-parse --short HEAD); push it to $BRANCH first"; exit 2; }
 TAG="$(python -c "import tomllib, sys; print(tomllib.load(open(sys.argv[1], 'rb'))['run']['tag'])" "$CONFIG")"
 MODEL="$(python -c "import tomllib, sys; print(tomllib.load(open(sys.argv[1], 'rb'))['run']['model'])" "$CONFIG")"
+SHORTLIST="$(python -c "import tomllib, sys; print(tomllib.load(open(sys.argv[1], 'rb'))['run']['shortlist'])" "$CONFIG")"
+[ -s "$SHORTLIST" ] || { echo "missing $SHORTLIST (from $CONFIG); copy it to the pod volume first, for example: oc cp runs/mqv_shortlist.json <pod>:$DATA/runs/mqv_shortlist.json"; exit 2; }
+stamp "shortlist $SHORTLIST: $(python -c "import json, sys; d = json.load(open(sys.argv[1])); print(f'{len(d):,} topic-days, {len({k.split(chr(124))[0] for k in d})} topics')" "$SHORTLIST")"
 if [ -s "$DATA/runs/$TAG/pair_scores.json" ]; then
     stamp "$CONFIG already finished ($DATA/runs/$TAG/pair_scores.json), nothing to do"
     exit 0

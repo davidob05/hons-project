@@ -1,0 +1,12 @@
+[run]
+topics = "/mnt/primary/cdet/test-data/cd2026-test-topics.jsonl"
+shortlist = "runs/mqv_shortlist_heldout.json"
+db = "docs.db"
+topics_only = ["cd2026_002", "cd2026_003", "cd2026_004", "cd2026_005", "cd2026_006", "cd2026_013", "cd2026_019", "cd2026_022", "cd2026_023", "cd2026_024", "cd2026_025", "cd2026_028", "cd2026_030", "cd2026_032", "cd2026_034", "cd2026_036", "cd2026_037", "cd2026_038", "cd2026_039", "cd2026_041", "cd2026_044", "cd2026_045", "cd2026_046", "cd2026_048", "cd2026_049"]
+model = "Qwen/Qwen3.5-9B"
+max_doc_tokens = 3072
+shortlist_size = 5
+device = "cuda"
+save_every = 250
+tag = "mqv_q9_heldout"
+out = "runs/mqv_q9_heldout"
