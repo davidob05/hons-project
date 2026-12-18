@@ -1,0 +1,18 @@
+[run]
+topics = "/mnt/primary/cdet/test-data/cd2026-test-topics.jsonl"
+judgments = ["/mnt/primary/cdet/test-data/cd2026-test-topics.jsonl"]
+shortlist = 5
+query = "label_narrative_questions"
+days = "all"
+topics_only = ["cd2026_002", "cd2026_003", "cd2026_004", "cd2026_005", "cd2026_006", "cd2026_013", "cd2026_019", "cd2026_022", "cd2026_023", "cd2026_024", "cd2026_025", "cd2026_028", "cd2026_030", "cd2026_032", "cd2026_034", "cd2026_036", "cd2026_037", "cd2026_038", "cd2026_039", "cd2026_041", "cd2026_044", "cd2026_045", "cd2026_046", "cd2026_048", "cd2026_049"]
+model = "castorini/monot5-base-msmarco"
+window_words = 200
+window_stride = 100
+batch_size = 64
+device = "cuda"
+save_chunks = 10
+cache_dir = "cache/t5_heldout"
+
+[[cell]]
+tag = "t5_lq_heldout"
+template = "{label}: {question}"
