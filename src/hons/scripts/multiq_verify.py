@@ -13,6 +13,10 @@ INSTRUCTION = ('For each question, answer yes if the article contains informatio
                'Most articles answer none of the questions or only one or two. '
                'Count a question only if the information is about that question itself, not about the topic in general or about one of the other questions. '
                'Reply with one line per question, in order, in the form "Q1: yes" or "Q1: no".')
+BEST_INSTRUCTION = ('Which one of these questions does the article answer most directly? '
+                    'Many questions are about the same topic, so choose the question the article\'s new information is about, not one it only touches on. '
+                    'Reply with the letter of that question only, or with none if the article answers none of them.')
+LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 
 
 def load_model(name: str, device: str):
@@ -47,16 +51,29 @@ def truncate(tokenizer, text: str, most: int) -> str:
     return tokenizer.decode(ids[:head]) + '\n[...]\n' + tokenizer.decode(ids[len(ids) - (most - head):])
 
 
-def prompt_ids(tokenizer, topic: dict, asked: list[dict], day: str, article: str) -> list[int]:
-    questions = '\n'.join(f'Q{i}: {q["question"]}' for i, q in enumerate(asked, 1))
+def prompt_ids(tokenizer, topic: dict, asked: list[dict], day: str, article: str, prompt: str = 'yesno') -> list[int]:
+    if prompt == 'best':
+        questions = '\n'.join(f'{LETTERS[i]}: {q["question"]}' for i, q in enumerate(asked))
+        instruction, lead = BEST_INSTRUCTION, 'Answer:'
+    else:
+        questions = '\n'.join(f'Q{i}: {q["question"]}' for i, q in enumerate(asked, 1))
+        instruction, lead = INSTRUCTION, 'Q1:'
     user = (f'Topic: {topic["label"].replace("-", " ")}\nNarrative: {topic["narrative"]}\n\nQuestions:\n{questions}\n\n'
-            f'Article (published {day}):\n{article}\n\n{INSTRUCTION}')
+            f'Article (published {day}):\n{article}\n\n{instruction}')
     messages = [{'role': 'system', 'content': SYSTEM}, {'role': 'user', 'content': user}]
     try:
         text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
     except TypeError:
         text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-    return tokenizer(text + 'Q1:', add_special_tokens=False)['input_ids']
+    return tokenizer(text + lead, add_special_tokens=False)['input_ids']
+
+
+def choose(model, ids: list[int], options: list[int], device: str) -> list[float]:
+    import torch
+
+    with torch.no_grad():
+        logits = model(input_ids=torch.tensor([ids], device=device)).logits[0, -1].float()
+    return [float(v) for v in torch.log_softmax(logits[options], dim=0)]
 
 
 def verify(model, tokenizer, ids: list[int], n: int, yes: int, no: int, device: str) -> list[float]:
@@ -87,6 +104,9 @@ def main() -> None:
     order = cfg.get('order', 'given')
     if order not in ('given', 'reversed'):
         raise SystemExit(f'order must be "given" or "reversed", got {order!r}')
+    prompt = cfg.get('prompt', 'yesno')
+    if prompt not in ('yesno', 'best'):
+        raise SystemExit(f'prompt must be "yesno" or "best", got {prompt!r}')
     start = time.time()
     log = lambda m: print(f'[{time.strftime("%H:%M:%S")} +{(time.time() - start) / 60:5.1f}m] {m}', flush=True)
 
@@ -99,7 +119,7 @@ def main() -> None:
     shortlist = {k: v[:cfg.get('shortlist_size', 5)] for k, v in shortlist_all.items() if k.split('|')[0] in topics}
     items = sorted((k.split('|')[0], k.split('|')[1], doc) for k, docs in shortlist.items() for doc in docs)
     log(f'config {a.config}: topics {", ".join(sorted(topics))}; {len(shortlist):,} topic-days, {len(items):,} documents to verify, '
-        f'{sum(len(topics[t]["questions"]) for t, _, _ in items):,} pairs; questions asked in {order} order')
+        f'{sum(len(topics[t]["questions"]) for t, _, _ in items):,} pairs; questions asked in {order} order, ' + ('which one it answers best, as letters' if prompt == 'best' else 'yes or no each'))
 
     db = sqlite3.connect(cfg['db'])
     wanted = sorted({doc for _, _, doc in items})
@@ -123,6 +143,13 @@ def main() -> None:
     tokenizer, model, kind = load_model(cfg['model'], device)
     yes, no = single_token(tokenizer, ' yes'), single_token(tokenizer, ' no')
     log(f'model loaded with {kind}; " yes" is token {yes}, " no" is token {no}; articles cut to {cfg["max_doc_tokens"]} tokens (first 60%, last 40%)')
+    if prompt == 'best':
+        most = max(len(topic['questions']) for topic in topics.values())
+        if most > len(LETTERS):
+            raise SystemExit(f'a topic has {most} questions, more than the {len(LETTERS)} letters')
+        letters = [single_token(tokenizer, ' ' + letter) for letter in LETTERS]
+        none = single_token(tokenizer, ' none')
+        log(f'best-question prompt: letters A to {LETTERS[most - 1]} and " none" are single tokens; each pair scores the log probability of its letter among the topic\'s letters and none')
 
     todo = [it for it in items if '|'.join(it) not in done]
     if a.smoke:
@@ -133,14 +160,21 @@ def main() -> None:
         topic = topics[tid]
         asked = topic['questions'] if order == 'given' else topic['questions'][::-1]
         ids = prompt_ids(tokenizer, topic, asked, day, truncate(tokenizer, text.get(doc, ''), cfg['max_doc_tokens']))
-        values = verify(model, tokenizer, ids, len(asked), yes, no, device)
+        if prompt == 'best':
+            values = choose(model, ids, letters[:len(asked)] + [none], device)
+            none_value, values = values[-1], values[:-1]
+        else:
+            values = verify(model, tokenizer, ids, len(asked), yes, no, device)
         tokens += len(ids)
         for q, v in zip(asked, values):
             scores[f'{tid}|{day}|{doc}|{q["qid"]}'] = v
         done.add(f'{tid}|{day}|{doc}')
         if a.smoke and number == 1:
             print(tokenizer.decode(ids)[-3000:], flush=True)
-            print('P(yes) by question as asked: ' + ', '.join(f'Q{i} ({q["qid"]}) {math.exp(v):.2f}' for i, (q, v) in enumerate(zip(asked, values), 1)), flush=True)
+            if prompt == 'best':
+                print('P(best) by question as asked: ' + ', '.join(f'{LETTERS[i]} ({q["qid"]}) {math.exp(v):.2f}' for i, (q, v) in enumerate(zip(asked, values))) + f', none {math.exp(none_value):.2f}', flush=True)
+            else:
+                print('P(yes) by question as asked: ' + ', '.join(f'Q{i} ({q["qid"]}) {math.exp(v):.2f}' for i, (q, v) in enumerate(zip(asked, values), 1)), flush=True)
         if number in (1, 5, 20, 100) or number % 250 == 0 or number == len(todo):
             rate = number / (time.time() - run_start)
             log(f'{number:,}/{len(todo):,} documents, {rate:.2f}/s, {tokens / number:,.0f} prompt tokens each, ETA {(len(todo) - number) / rate / 60:.0f} min')
@@ -154,7 +188,7 @@ def main() -> None:
         log(f'smoke run of {len(todo)} documents finished; nothing written')
         return
     out_dir.mkdir(parents=True, exist_ok=True)
-    json.dump({'tag': cfg['tag'], 'model': cfg['model'], 'template': f'multi-question yes/no, {order} order', 'order': order, 'max_doc_tokens': cfg['max_doc_tokens'],
+    json.dump({'tag': cfg['tag'], 'model': cfg['model'], 'template': f'multi-question {"best question" if prompt == "best" else "yes/no"}, {order} order', 'order': order, 'prompt': prompt, 'max_doc_tokens': cfg['max_doc_tokens'],
                'scores': scores, 'shortlist': shortlist}, open(out_dir / 'pair_scores.json', 'w'))
     log(f'wrote {out_dir / "pair_scores.json"}: {len(scores):,} pairs over {len(done):,} documents')
 
