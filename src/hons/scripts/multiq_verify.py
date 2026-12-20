@@ -19,19 +19,28 @@ BEST_INSTRUCTION = ('Which one of these questions does the article answer most d
 LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 
 
-def load_model(name: str, device: str):
+def load_model(name: str, device: str, quantize: str | None = None):
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
+    extra = {}
+    if quantize == 'nf4':
+        from transformers import BitsAndBytesConfig
+
+        extra['quantization_config'] = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type='nf4', bnb_4bit_use_double_quant=True, bnb_4bit_compute_dtype=torch.bfloat16)
+    elif quantize == 'int8':
+        from transformers import BitsAndBytesConfig
+
+        extra['quantization_config'] = BitsAndBytesConfig(load_in_8bit=True)
     tokenizer = AutoTokenizer.from_pretrained(name)
     try:
-        model = AutoModelForCausalLM.from_pretrained(name, dtype=torch.bfloat16, device_map=device)
+        model = AutoModelForCausalLM.from_pretrained(name, dtype=torch.bfloat16, device_map=device, **extra)
         kind = 'AutoModelForCausalLM'
     except (ValueError, KeyError) as error:
         from transformers import AutoModelForImageTextToText
 
         print(f'AutoModelForCausalLM refused {name} ({error}); loading with AutoModelForImageTextToText', flush=True)
-        model = AutoModelForImageTextToText.from_pretrained(name, dtype=torch.bfloat16, device_map=device)
+        model = AutoModelForImageTextToText.from_pretrained(name, dtype=torch.bfloat16, device_map=device, **extra)
         kind = 'AutoModelForImageTextToText'
     return tokenizer, model.eval(), kind
 
@@ -118,6 +127,21 @@ def main() -> None:
     shortlist_all = json.load(open(cfg['shortlist']))
     shortlist = {k: v[:cfg.get('shortlist_size', 5)] for k, v in shortlist_all.items() if k.split('|')[0] in topics}
     items = sorted((k.split('|')[0], k.split('|')[1], doc) for k, docs in shortlist.items() for doc in docs)
+    quantize = cfg.get('quantize')
+    if quantize not in (None, 'nf4', 'int8'):
+        raise SystemExit(f'quantize must be "nf4" or "int8", got {quantize!r}')
+    candidates = None
+    if cfg.get('candidates'):
+        candidates = {k: set(v) for k, v in json.load(open(cfg['candidates'])).items() if k.split('|')[0] in topics}
+        before = len(items)
+        items = [it for it in items if '|'.join(it) in candidates]
+        log(f'candidates {cfg["candidates"]}: {len(items):,} of {before:,} documents, asked only about their {sum(len(candidates["|".join(it)]) for it in items):,} candidate questions')
+    parts, part = cfg.get('parts', 1), cfg.get('part', 1)
+    if not 1 <= part <= parts:
+        raise SystemExit(f'part must be between 1 and parts ({parts}), got {part}')
+    if parts > 1:
+        items = items[part - 1::parts]
+        log(f'part {part} of {parts}: every {parts}th document from the {part}th, {len(items):,} documents')
     log(f'config {a.config}: topics {", ".join(sorted(topics))}; {len(shortlist):,} topic-days, {len(items):,} documents to verify, '
         f'{sum(len(topics[t]["questions"]) for t, _, _ in items):,} pairs; questions asked in {order} order, ' + ('which one it answers best, as letters' if prompt == 'best' else 'yes or no each'))
 
@@ -140,9 +164,9 @@ def main() -> None:
 
     device = cfg.get('device', 'cuda')
     log(f'loading {cfg["model"]} on {device}')
-    tokenizer, model, kind = load_model(cfg['model'], device)
+    tokenizer, model, kind = load_model(cfg['model'], device, quantize)
     yes, no = single_token(tokenizer, ' yes'), single_token(tokenizer, ' no')
-    log(f'model loaded with {kind}; " yes" is token {yes}, " no" is token {no}; articles cut to {cfg["max_doc_tokens"]} tokens (first 60%, last 40%)')
+    log(f'model loaded with {kind}' + (f', weights in {quantize}' if quantize else '') + f'; " yes" is token {yes}, " no" is token {no}; articles cut to {cfg["max_doc_tokens"]} tokens (first 60%, last 40%)')
     if prompt == 'best':
         most = max(len(topic['questions']) for topic in topics.values())
         if most > len(LETTERS):
@@ -158,7 +182,8 @@ def main() -> None:
     run_start, tokens, last_save = time.time(), 0, 0
     for number, (tid, day, doc) in enumerate(todo, 1):
         topic = topics[tid]
-        asked = topic['questions'] if order == 'given' else topic['questions'][::-1]
+        asked = topic['questions'] if candidates is None else [q for q in topic['questions'] if q['qid'] in candidates[f'{tid}|{day}|{doc}']]
+        asked = asked if order == 'given' else asked[::-1]
         ids = prompt_ids(tokenizer, topic, asked, day, truncate(tokenizer, text.get(doc, ''), cfg['max_doc_tokens']))
         if prompt == 'best':
             values = choose(model, ids, letters[:len(asked)] + [none], device)

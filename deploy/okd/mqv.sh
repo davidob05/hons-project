@@ -37,11 +37,25 @@ python -c "from transformers.utils.import_utils import is_flash_linear_attention
     || { echo "!! transformers does not see flash-linear-attention, Qwen3.5 would use the slow PyTorch fallback; stopping"; exit 1; }
 
 [ -f "$CONFIG" ] || { echo "no config $CONFIG in the repo at $(git rev-parse --short HEAD); push it to $BRANCH first"; exit 2; }
+QUANTIZE="$(python -c "import tomllib, sys; print(tomllib.load(open(sys.argv[1], 'rb'))['run'].get('quantize', ''))" "$CONFIG")"
+if [ -n "$QUANTIZE" ]; then
+    stamp "config loads the weights in $QUANTIZE: installing bitsandbytes (no dependencies, so torch is left alone)"
+    VIRTUAL_ENV="$DATA/venv" uv pip install --python "$DATA/venv/bin/python" --no-deps bitsandbytes
+    TORCH_AFTER="$(python -c 'import torch; print(torch.__version__)')"
+    [ "$TORCH_BEFORE" = "$TORCH_AFTER" ] || { echo "!! torch changed from $TORCH_BEFORE to $TORCH_AFTER, stopping"; exit 1; }
+    python -c "import bitsandbytes, torch; print('bitsandbytes', bitsandbytes.__version__); torch.zeros(1, device='cuda')" || { echo "!! bitsandbytes does not import, stopping"; exit 1; }
+    stamp "disk free on the volume before the model download: $(df -h "$DATA" | awk 'NR==2 {print $4}')"
+fi
 TAG="$(python -c "import tomllib, sys; print(tomllib.load(open(sys.argv[1], 'rb'))['run']['tag'])" "$CONFIG")"
 MODEL="$(python -c "import tomllib, sys; print(tomllib.load(open(sys.argv[1], 'rb'))['run']['model'])" "$CONFIG")"
 SHORTLIST="$(python -c "import tomllib, sys; print(tomllib.load(open(sys.argv[1], 'rb'))['run']['shortlist'])" "$CONFIG")"
 [ -s "$SHORTLIST" ] || { echo "missing $SHORTLIST (from $CONFIG); copy it to the pod volume first, for example: oc cp runs/mqv_shortlist.json <pod>:$DATA/runs/mqv_shortlist.json"; exit 2; }
 stamp "shortlist $SHORTLIST: $(python -c "import json, sys; d = json.load(open(sys.argv[1])); print(f'{len(d):,} topic-days, {len({k.split(chr(124))[0] for k in d})} topics')" "$SHORTLIST")"
+CANDIDATES="$(python -c "import tomllib, sys; print(tomllib.load(open(sys.argv[1], 'rb'))['run'].get('candidates', ''))" "$CONFIG")"
+if [ -n "$CANDIDATES" ]; then
+    [ -s "$CANDIDATES" ] || { echo "missing $CANDIDATES (from $CONFIG); copy it to the pod volume first, for example: oc cp $CANDIDATES <pod>:$DATA/$CANDIDATES"; exit 2; }
+    stamp "candidates $CANDIDATES: $(python -c "import json, sys; d = json.load(open(sys.argv[1])); print(f'{len(d):,} documents, {sum(map(len, d.values())):,} candidate pairs')" "$CANDIDATES")"
+fi
 if [ -s "$DATA/runs/$TAG/pair_scores.json" ]; then
     stamp "$CONFIG already finished ($DATA/runs/$TAG/pair_scores.json), nothing to do"
     exit 0
