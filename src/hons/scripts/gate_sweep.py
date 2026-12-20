@@ -28,6 +28,7 @@ SOURCES = {
               'jev:lq': ['runs/gx_tgl9_lq/pair_scores.json'], 'jev:q': ['runs/gx_tgl9_q/pair_scores.json']},
     'test': {'t5:lq': ['runs/t6_t5_lq_p*/pair_scores.json'], 't5:q': ['runs/t6_t5_q_p*/pair_scores.json'],
              'jev:lq': ['runs/t6_j9_lq_p*/pair_scores.json'], 'jev:q': ['runs/t6_j9_q_p*/pair_scores.json']},
+    'heldout': {'t5:lq': ['runs/t10k_t5_lq_heldout/pair_scores.json'], 'jev:lq': ['runs/jh_j9_lq_p*/pair_scores.json']},
 }
 MIXES = {f'{combo}:{template}': (f't5:{template}', f'jev:{template}') for combo in ('mix', 'min', 'geo', 'and', 'soft') for template in ('lq', 'q')}
 COMBINE = {'mix': lambda a, b: math.log((math.exp(a) + math.exp(b)) / 2), 'min': min, 'geo': lambda a, b: (a + b) / 2, 'and': lambda a, b: b, 'soft': lambda a, b: b}
@@ -39,6 +40,8 @@ SETS = {
             'base_run': 'bm25_doc_both'},
     'test': {'topics': Path('ignored/cd2026-test-topics-all-docs.jsonl.jsonl'), 'judgments': [Path('ignored/cd2026-test-topics-all-docs.jsonl.jsonl')],
              'base_run': 'test_bm25', 'only': 'tuning'},
+    'heldout': {'topics': Path('ignored/cd2026-test-topics-all-docs.jsonl.jsonl'), 'judgments': [Path('ignored/cd2026-test-topics-all-docs.jsonl.jsonl')],
+                'base_run': 'test_bm25', 'only': 'held_out'},
 }
 TEST_SPLIT = Path('docs/test_split.json')
 QUANTILES = [None] + [round(0.05 * i, 2) for i in range(20)] + [0.975, 0.99]
@@ -295,7 +298,7 @@ def score_point(job: dict) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description='Sweep every gate type over every saved rankable score on the dev topics, the test tuning topics, or both pooled, from fully open to nearly closed, with one fixed document order underneath; score each point with the official scorer on all days (days with no relevant document assumed quiet) and write one CSV')
-    parser.add_argument('--sets', nargs='+', choices=sorted(SETS), default=['dev'], help='topic sets to pool; with more than one, topic ids are prefixed with the set name (dev_cd2026_001, test_cd2026_001); test is only ever its tuning topics from docs/test_split.json')
+    parser.add_argument('--sets', nargs='+', choices=sorted(SETS), default=['dev'], help='topic sets to pool; with more than one, topic ids are prefixed with the set name (dev_cd2026_001, test_cd2026_001); test is only ever its tuning topics and heldout its held-out topics, from docs/test_split.json')
     parser.add_argument('--exclude', nargs='*', default=[], help='topics to leave out, as set:tid (e.g. test:cd2026_016)')
     parser.add_argument('--scores', choices=['all', 'loose'], default='all', help='dev scores: all: the shortlist scored on every day (gx_ad_*); loose: the earlier scores, only on days the loose 0.6 topic gate fired. Test scores are always all days (t6_*)')
     parser.add_argument('--models', nargs='+', default=['t5:lq', 't5:q', 'jev:lq', 'jev:q'], help='which saved model scores to use, as model:template; combinations of monoT5 and JEV with that template: mix (mean of the probabilities), min (smaller probability), geo (geometric mean; a product ranks the same), and (JEV, each document also needing monoT5 to pass its own history; quantile and mad rules only)')
@@ -327,6 +330,21 @@ def main() -> None:
     parser.add_argument('--question-quantiles', nargs='+', help='the question gate quantiles to sweep, open for no bar (default: open, 0 to 0.95 in steps of 0.05, 0.975, 0.99); for the full range use open, 0 to 0.85 by 0.05, 0.86 to 0.99 by 0.01, 0.995')
     parser.add_argument('--question-history', default='own',
                         help='with --doc-gate and the quantile rule, the history a document is ranked against: own (the question\'s daily bests), pooled (the daily bests of every question of the topic), floor (must pass both), or blend:W (W times its rank in its own history plus 1 - W times its rank in the pooled one must pass)')
+    parser.add_argument('--soft-weights', nargs='+', type=float, metavar='W',
+                        help='for soft: signals, the weight of each model\'s history rank in the mean, in the order JEV, monoT5, then each --and-extra model; default all equal')
+    parser.add_argument('--soft-vote', type=int, metavar='K',
+                        help='for soft: signals, return a document if at least K of the models rank it above the swept quantile in their histories, instead of the mean rank')
+    parser.add_argument('--soft-fit', metavar='MODEL',
+                        help='for soft: signals, add how well the document fits this question against the topic\'s other questions as one more term in the mean, '
+                             'from MODEL\'s probabilities (a model in --models, or mean for the mean probability of the soft gate\'s models)')
+    parser.add_argument('--soft-fit-form', choices=['rank', 'ratio'], default='rank',
+                        help='rank: the share of the topic\'s other questions this question beats (1 for the document\'s best question); ratio: its probability over the best question\'s')
+    parser.add_argument('--soft-fit-weight', type=float, default=1.0, help='the fit term\'s weight in the mean, against the models\' --soft-weights')
+    parser.add_argument('--route-source', metavar='MODEL',
+                        help='for soft: signals, drop a passing document from a question whose probability is below --route-fraction of the document\'s best question, '
+                             'by MODEL (a model in --models, or mean), when the document passed by less than --route-margin')
+    parser.add_argument('--route-fraction', type=float, default=0.25)
+    parser.add_argument('--route-margin', type=float, default=math.inf, help='only route documents whose mean rank is less than this above the swept quantile; default all of them')
     parser.add_argument('--and-quantile', type=float, help='for and:lq and and:q, the history quantile monoT5 must pass; default the swept quantile, as for JEV')
     parser.add_argument('--depth', type=int, default=3, help='the most documents a speaking question returns')
     parser.add_argument('--doc-gate', action='store_true', help='for history question gates on a model signal, gate each shortlisted document on its own: it is returned if its score passes the rule against the question\'s history of daily best scores, so the question speaks on the same days and returns between 1 and --depth documents')
@@ -348,10 +366,10 @@ def main() -> None:
     def log(message: str) -> None:
         print(f'[{time.monotonic() - start:6.0f}s] {message}', flush=True)
 
-    if 'test' in args.sets and args.scores != 'all':
-        raise SystemExit('the test tuning topics only have all-days scores; use --scores all')
+    if {'test', 'heldout'} & set(args.sets) and args.scores != 'all':
+        raise SystemExit('the test topics only have all-days scores; use --scores all')
     excluded = {tuple(spec.split(':', 1)) for spec in args.exclude}
-    tuning = set(json.load(open(TEST_SPLIT))['tuning'])
+    split = {part: set(tids) for part, tids in json.load(open(TEST_SPLIT)).items() if part in ('tuning', 'held_out')}
     rename = {name: (lambda tid, name=name: f'{name}_{tid}') if len(args.sets) > 1 else (lambda tid: tid) for name in args.sets}
     topics = {}
     origin: dict[str, str] = {}
@@ -360,7 +378,7 @@ def main() -> None:
             if not line.strip():
                 continue
             topic = json.loads(line)
-            if SETS[set_name].get('only') == 'tuning' and topic['tid'] not in tuning:
+            if SETS[set_name].get('only') and topic['tid'] not in split[SETS[set_name]['only']]:
                 continue
             if (set_name, topic['tid']) in excluded:
                 continue
@@ -390,6 +408,23 @@ def main() -> None:
                 raise SystemExit(f'{name} is a per-document question gate: use it with --stage question --doc-gate --question-rules quantile (or mad)')
     if set(args.and_extra) - set(args.models):
         raise SystemExit(f'--and-extra {" ".join(sorted(set(args.and_extra) - set(args.models)))}: add them to --models too')
+    soft_count = 2 + len(args.and_extra)
+    if args.soft_weights is not None and (len(args.soft_weights) != soft_count or min(args.soft_weights) < 0 or sum(args.soft_weights) <= 0):
+        raise SystemExit(f'--soft-weights needs {soft_count} non-negative weights (JEV, monoT5{"".join(", " + e for e in args.and_extra)}), not all zero')
+    if args.soft_vote is not None and not 1 <= args.soft_vote <= soft_count:
+        raise SystemExit(f'--soft-vote must be between 1 and {soft_count}')
+    if args.soft_weights is not None and args.soft_vote is not None:
+        raise SystemExit('--soft-weights and --soft-vote are two different rules: give one')
+    soft_weights = args.soft_weights or [1.0] * soft_count
+    for option, source in (('--soft-fit', args.soft_fit), ('--route-source', args.route_source)):
+        if source is None:
+            continue
+        if args.soft_vote is not None:
+            raise SystemExit(f'{option} works on the mean rank, not with --soft-vote')
+        if source != 'mean' and source not in args.models:
+            raise SystemExit(f'{option} {source}: add it to --models too, or use mean')
+    if args.soft_fit is not None and args.soft_fit_weight <= 0:
+        raise SystemExit('--soft-fit-weight must be above 0')
     custom_sources: dict[tuple[str, str], list[str]] = {}
     for spec in args.model_scores:
         target, _, pattern = spec.partition('=')
@@ -551,6 +586,15 @@ def main() -> None:
                     values.append({doc: pair[part][f'{tid}|{day}|{doc}|{qid}'] for doc in docs})
             part_values[(tid, qid, day)] = values
             ordered[(tid, qid, day)] = fuse(docs, values, k)[:args.depth]
+    if any(signal.startswith('soft:') for signal in (args.question_signals or [])):
+        soft_names = ['JEV', 'monoT5', *args.and_extra]
+        log('soft gate: ' + (f'a document passes if at least {args.soft_vote} of {", ".join(soft_names)} rank it above the quantile' if args.soft_vote is not None
+                             else 'a document passes if the mean of its ranks, weighted ' + ', '.join(f'{n} {w:g}' for n, w in zip(soft_names, soft_weights)) + ', is above the quantile'))
+        if args.soft_fit:
+            log(f'soft gate fit term: the question\'s {args.soft_fit_form} among the topic\'s questions by {args.soft_fit} probability, weight {args.soft_fit_weight:g}')
+        if args.route_source:
+            log(f'soft gate routing: a passing document is dropped from a question below {args.route_fraction:g} of its best question by {args.route_source} probability'
+                + ('' if math.isinf(args.route_margin) else f', if it passed by less than {args.route_margin:g}'))
     log(f'document order {" + ".join(args.order)} ready on {len({(t, d) for t, _, d in ordered})} topic-days')
 
     topic_signals: dict[str, dict[str, list[tuple[str, float]]]] = {'bm25 best': {}, 'bm25 gap': {}, 'bm25 top5': {}}
@@ -709,12 +753,43 @@ def main() -> None:
             rank_cache[(signal, tid, qid)] = history_ranks(values, pooled, doc_values, args.question_history, args.question_window, args.question_warmup)
         return rank_cache[(signal, tid, qid)]
 
+    prob_cache: dict = {}
+
+    def doc_probs(source: str, names: list[str], tid: str, day: str, doc: str) -> dict[str, float]:
+        key = (source, tid, day, doc)
+        if key not in prob_cache:
+            used = names if source == 'mean' else [source]
+            prob_cache[key] = {q: sum(math.exp(pair[n][f'{tid}|{day}|{doc}|{q}']) for n in used) / len(used) for q in questions[tid]}
+        return prob_cache[key]
+
+    def fit_value(names: list[str], tid: str, qid: str, day: str, doc: str) -> float:
+        probs = doc_probs(args.soft_fit, names, tid, day, doc)
+        if args.soft_fit_form == 'rank':
+            return sum(v < probs[qid] for v in probs.values()) / (len(probs) - 1) if len(probs) > 1 else 1.0
+        best = max(probs.values())
+        return probs[qid] / best if best > 0 else 1.0
+
+    def soft_mean(parts: list, names: list[str], tid: str, qid: str, day: str, doc: str) -> float:
+        total = sum(w * part[day][doc] for w, part in zip(soft_weights, parts))
+        weight = sum(soft_weights)
+        if args.soft_fit:
+            total += args.soft_fit_weight * fit_value(names, tid, qid, day, doc)
+            weight += args.soft_fit_weight
+        return total / weight
+
+    def routed_out(names: list[str], tid: str, qid: str, day: str, doc: str, margin: float) -> bool:
+        if not args.route_source or margin >= args.route_margin:
+            return False
+        probs = doc_probs(args.route_source, names, tid, day, doc)
+        return probs[qid] < args.route_fraction * max(probs.values())
+
     def question_docs(signal: str, rule: str, param: float | None) -> dict[tuple[str, str, str], list[str]]:
         out = {}
         for tid, qid in question_signals[signal]:
             if signal.startswith('soft:'):
                 t5_name, jev_name = MIXES[signal]
-                parts = [gate_ranks(name, tid, qid) for name in (jev_name, t5_name, *args.and_extra)]
+                names = [jev_name, t5_name, *args.and_extra]
+                parts = [gate_ranks(name, tid, qid) for name in names]
                 passed = {}
                 for day, ranks in parts[0].items():
                     if param is None:
@@ -723,7 +798,11 @@ def main() -> None:
                         if open_warmup and (tid, qid, day) in ordered:
                             passed[day] = ordered[(tid, qid, day)][:args.warmup_depth]
                     else:
-                        keep = [doc for doc in ranks if sum(part[day][doc] for part in parts) / len(parts) > param]
+                        if args.soft_vote is not None:
+                            keep = [doc for doc in ranks if sum(part[day][doc] > param for part in parts) >= args.soft_vote]
+                        else:
+                            means = {doc: soft_mean(parts, names, tid, qid, day, doc) for doc in ranks}
+                            keep = [doc for doc in ranks if means[doc] > param and not routed_out(names, tid, qid, day, doc, means[doc] - param)]
                         if keep:
                             passed[day] = keep
             elif signal.startswith('and:'):
