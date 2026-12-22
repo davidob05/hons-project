@@ -82,7 +82,7 @@ def main() -> None:
     config = tomllib.loads(args.config.read_text())
     shared = {'model': 'castorini/monot5-base-msmarco', 'shortlist': 10, 'query': 'label_narrative_questions', 'days': 'judged',
               'loose_quantile': 0.6, 'loose_window': 60, 'loose_warmup': 30,
-              'question_extra': 0, 'extra_only': False, 'extra_docs': None,
+              'question_extra': 0, 'extra_only': False, 'extra_docs': None, 'shortlist_skip': 0,
               'window_words': 200, 'window_stride': 100, 'batch_size': 32, 'aggregate': 'max', 'device': None, 'save_chunks': 25,
               'topics': 'data/dev-topics-all-docs.jsonl', 'db': 'docs.db', 'cache_dir': 'cache/rerank_offline', 'out_dir': 'runs',
               'judgments': ['data/dev-topics-all-docs.jsonl', 'data/silver-judgments.jsonl'], **config.get('run', {})}
@@ -161,7 +161,8 @@ def main() -> None:
         extra = {key: docs for key, docs in extra.items() if docs}
         print(f'{shared["extra_docs"]} adds {added_docs} document-question pairs on '
               f'{len({(t, d) for t, d, _ in extra})} topic-days' + ('; only these added pairs are scored' if shared['extra_only'] else ''), flush=True)
-    print(f'topics {sorted(topics)}; days mode {shared["days"]}; selected topic-days per topic {{{", ".join(f"{t}: {len(selected[t])}" for t in sorted(selected))}}}; shortlist of {keep}; query {shared["query"]}', flush=True)
+    print(f'topics {sorted(topics)}; days mode {shared["days"]}; selected topic-days per topic {{{", ".join(f"{t}: {len(selected[t])}" for t in sorted(selected))}}}; shortlist of {keep}'
+          + (f', scoring only ranks {shared["shortlist_skip"] + 1}-{keep}' if shared['shortlist_skip'] else '') + f'; query {shared["query"]}', flush=True)
     if extra_count:
         per_topic = {tid: sum(len(docs) for (t, _, _), docs in extra.items() if t == tid) for tid in topics}
         asked = {tid: len(topics[tid]['questions']) * len(selected[tid]) for tid in topics}
@@ -181,7 +182,7 @@ def main() -> None:
             label = topic['label'].replace('-', ' ').replace('_', ' ')
             for question in topic['questions']:
                 query = template.format(label=label, narrative=topic['narrative'], question=question['question'])
-                shared_docs = [] if settings['extra_only'] else ranking[(tid, day)]
+                shared_docs = [] if settings['extra_only'] else ranking[(tid, day)][settings['shortlist_skip']:]
                 for doc_id in shared_docs + extra.get((tid, day, question['qid']), []):
                     keys = []
                     for passage in window_texts(db, doc_id, settings['window_words'], settings['window_stride'], window_memo):
@@ -220,7 +221,7 @@ def main() -> None:
         out_dir = Path(settings['out_dir']) / settings['tag']
         out_dir.mkdir(parents=True, exist_ok=True)
         result = {'tag': settings['tag'], 'model': settings['model'], 'template': template, 'query': settings['query'],
-                  'shortlist_size': settings['shortlist'], 'window_words': settings['window_words'], 'window_stride': settings['window_stride'],
+                  'shortlist_size': settings['shortlist'], 'shortlist_skip': settings['shortlist_skip'], 'window_words': settings['window_words'], 'window_stride': settings['window_stride'],
                   'shortlist': {f'{tid}|{day}': docs for (tid, day), docs in ranking.items()}, 'scores': scores,
                   'question_extra': extra_count, 'extra_only': settings['extra_only'],
                   'extra': {f'{tid}|{day}|{qid}': docs for (tid, day, qid), docs in extra.items()},
